@@ -395,3 +395,19 @@ func TestPureAssignmentRiskWithRole(t *testing.T) {
 		t.Errorf("没有角色时照旧按 unknown，得到 %+v", d)
 	}
 }
+
+func TestDiskutilReadOnlyQueries(t *testing.T) {
+	ctx := Context{ProjectRoot: roleHome + "/proj", HomeDir: roleHome}
+	for _, c := range []string{"diskutil list", "diskutil list -plist external", "diskutil info /", "diskutil activity",
+		"diskutil apfs list", "diskutil apfs listSnapshots /", "diskutil apfs listVolumeGroups"} {
+		if r := classifyShell(c, roleHome+"/proj", ctx); r != RiskRead {
+			t.Errorf("%q 是只读查询，应为 read，得到 %s", c, r)
+		}
+	}
+	for _, c := range []string{"diskutil eraseDisk APFS x disk2", "diskutil apfs deleteSnapshot / -name x", "diskutil apfs list; diskutil unmount /Volumes/x",
+		"diskutil", "diskutil apfs", "diskutil list && diskutil eraseVolume APFS x disk3s1", "diskutil apfs deleteSnapshot list"} {
+		if r := classifyShell(c, roleHome+"/proj", ctx); r != RiskDestructive {
+			t.Errorf("%q 应仍为 destructive，得到 %s", c, r)
+		}
+	}
+}
