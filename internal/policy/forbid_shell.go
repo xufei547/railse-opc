@@ -32,16 +32,35 @@ func forbidCommands(cmd string) (cmds []string, opaque bool) {
 	return texts, op
 }
 
+// groupPlaceholder 是把子 shell 分组 ( … ) 挖掉之后填回外层的命令词（0.3.1 起）：分组里的 cd、赋值不影响外层，外层照常跟踪目录；
+// 分组的内部按它所在那一段开始时的目录单独走（见 shellViews）。
+const groupPlaceholder = "RAILSE_GROUP"
+
 // extractSubstitutions 挖出引号外与双引号里的 $(…)、反引号，以及引号外的 <(…)、>(…)，返回换成占位词的外层与各段内部原文。
+// 引号外、在命令开头的子 shell 分组 ( … ) 也挖出来，外层换成 groupPlaceholder（((…)) 算术、a=(…) 数组、f() 函数定义不算，
+// 仍是裸括号、按解析不了处理）。
 // 单引号里的不算（那是字面量）。括号按层数配对，内部的引号照样跳过。没闭合时 ok 为假。$(( 算术展开也按 $( 处理：
 // 内部的 ( … ) 是裸括号，扫描时按解析不了处理，偏严。
 func extractSubstitutions(cmd string) (outer string, bodies []string, ok bool) {
 	r := []rune(cmd)
 	var b strings.Builder
 	inDouble := false
+	// cmdStart 报告外层到目前为止最后一个非空白字符是分隔符（或还没有）：此处的 ( 是子 shell 分组
+	cmdStart := func() bool {
+		out := strings.TrimRight(b.String(), " \t")
+		return out == "" || strings.ContainsRune(";\n&|", rune(out[len(out)-1]))
+	}
 	for i := 0; i < len(r); i++ {
 		c := r[i]
 		switch {
+		case c == '(' && !inDouble && (i+1 >= len(r) || r[i+1] != '(') && cmdStart():
+			end := matchParen(r, i)
+			if end < 0 {
+				return cmd, bodies, false
+			}
+			bodies = append(bodies, string(r[i+1:end]))
+			b.WriteString(groupPlaceholder)
+			i = end
 		case c == '\\' && i+1 < len(r):
 			b.WriteRune(c)
 			b.WriteRune(r[i+1])

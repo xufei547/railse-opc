@@ -306,14 +306,14 @@ func shellViews(command, cwd string, ctx Context) (views []view, texts []string,
 		var bodyAt []view
 		placeholders := 0
 		for _, text := range segTexts {
-			placeholders += strings.Count(text, subPlaceholder)
+			placeholders += strings.Count(text, subPlaceholder) + strings.Count(text, groupPlaceholder)
 		}
 		if placeholders == len(bodies) {
 			bodyAt = make([]view, 0, len(bodies))
 		}
 		for si, text := range segTexts {
 			if bodyAt != nil {
-				for range strings.Count(text, subPlaceholder) {
+				for range strings.Count(text, subPlaceholder) + strings.Count(text, groupPlaceholder) {
 					bodyAt = append(bodyAt, view{cwd: cur, lost: curLost})
 				}
 			}

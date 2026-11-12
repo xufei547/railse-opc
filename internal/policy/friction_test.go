@@ -411,3 +411,37 @@ func TestDiskutilReadOnlyQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestSubshellGroupsSeenThrough(t *testing.T) {
+	at := func(role, cwd, cmd string) Decision {
+		t.Helper()
+		ctx := frictionCtx(t, role)
+		rs, _ := ParseRuleSet([]byte(roleEngineRules))
+		e, _ := NewEngine(rs)
+		return e.Evaluate(Payload{Type: PayloadShell, Command: cmd, Cwd: cwd}, ctx)
+	}
+	proj, rail := roleHome+"/proj", roleHome+"/.railse"
+	for _, role := range []string{"", "开发"} {
+		for _, cmd := range []string{"(cd sub && cat roles.yaml); cat go.mod", "make || (cd sub && make)", "(cd /tmp && ls) > out.txt"} {
+			if d := at(role, proj, cmd); d.ControlPlane {
+				t.Errorf("角色 %q：%q 子 shell 里的 cd 算得清，不该触及配置，得到 %+v", role, cmd, d)
+			}
+		}
+		for _, cmd := range []string{"(cd /tmp && ls); cat roles.yaml", "(cd ~/.railse && cat roles.yaml)", "(cd \"$X\" && cat roles.yaml)"} {
+			cwd := proj
+			if cmd[1:3] == "cd" && cmd[4] == '/' {
+				cwd = rail
+			}
+			if d := at(role, cwd, cmd); !d.ControlPlane {
+				t.Errorf("角色 %q：%q（在 %s）应算触及配置，得到 %+v", role, cmd, cwd, d)
+			}
+		}
+	}
+	if d := frictionEval(t, "开发", "(cd sub && fly deploy)"); !d.Forbidden {
+		t.Errorf("子 shell 里的 fly 应命中禁用，得到 %+v", d)
+	}
+	wantWithinRole(t, "开发", "(cd sub && make)")
+	for _, cmd := range []string{"((x)); ls", "f() { ls; }; f", "a=(1 2); ls", "case $x in a) ls;; esac", "x=( $(ls) )"} {
+		wantStopped(t, "开发", cmd)
+	}
+}
