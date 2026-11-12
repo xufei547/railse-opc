@@ -132,3 +132,26 @@ PreToolUse 2911 条（PermissionRequest 182 条是同一次打扰在手机那一
 - [ ] 回放改后数字，逐项贡献（按 Task 2～6 依次开启各跑一次）。
 - [ ] `go build ./...`、`go test ./... -race`、`go test -race -cpu 2 -count=2 ./internal/policy/ ./internal/agent/ ./cmd/railse/`、`make lint`、`cd web && npm run check`。
 - [ ] Commit `docs: v0.3.1 …`
+
+---
+
+## 执行结果（2026-11-13）
+
+回放（`TestFrictionReplay`，原始角色配置，按样本推断限时放行；PreToolUse 2911 条）：
+
+| 阶段 | 需要人点 | 本步消掉 |
+|---|---|---|
+| 基线（v0.3.0） | 292 | — |
+| heredoc 按数据（Task 2） | 259 | 33 |
+| 字面量变量跟踪（Task 3） | 210 | 49 |
+| 命令替换按段的目录、管道/后台 cd、命令名展开（Task 4） | 187 | 23 |
+| 会话临时目录、赋值段按 read（Task 5） | 183 | 4 |
+| diskutil 只读查询（Task 6） | 182 | 1 |
+| 子 shell 分组单独看（计划外，回放里发现） | 174 | 8 |
+
+把开发角色的上限假设成 `write_in_project`（写作那一档）再回放：795 → 662，其中越界到 `write_outside` 的从多数降到 9 条。
+
+与计划的出入：
+- 计划外加了“子 shell 分组单独看”（`(cd sub && make)`）与“只有赋值的一段在有角色时按 read”：前者是剩余配置目录误报的主因，后者不加会让 `S=…; …` 在写作角色下一律越界。
+- 喂给解释器的 heredoc 原计划连配置目录检查也看字面；回放显示在 Railse 自己仓库里改文档的 Python 脚本会多拦 42 条，改为只对喂给 shell 的看字面，其余列入“不防什么”。
+- 命令替换占位词改成变量展开：修了 0.3.0 里 `cd "$(…)"` 之后把占位词当字面目录的漏判（配置目录检查，有没有角色都适用）。

@@ -153,7 +153,7 @@ hello 里声明 `trust` 能力；连着同样声明了 `trust` 的 hub 时才同
 
 角色是一道权限边界：给每个 agent 会话一个角色，角色限定它能自动做到哪一步（风险上限）、哪些事一律不许做（禁用清单）、限时放行最长管多久，以及它的地盘在哪些目录。
 
-**定位：** 角色对“正常接入钩子、Railse 能识别的工具调用”提供约束，用来挡住 agent 的误操作和明显越权。它不是沙箱，不能保证一个被注入、刻意规避的 agent 无法用可见的命令绕过（下面“角色防什么、不防什么”列了已知的绕法）。要硬隔离，请配合操作系统级的沙箱或容器。设计见 [v0.3 角色设计](superpowers/specs/2026-11-11-railse-opc-v0.3-roles-design.md)。**没有 `roles.yaml` 时仍有 0.3 的保护收紧**：守护进程目录用 `--dir` 或 `RAILSE_HOME` 指到 `~/.railse` 之外时，里面的读写按 `destructive`（见“文件有误时”）；触及 Railse 自己配置的请求不接受任何自动放行，暂停也不例外；拿不到策略结论或启用了却连不上守护进程时按来源收紧回退（见“交回终端与故障回退”）；超过 128 KiB 的 shell 命令一律必须你来定（见“超长命令”）。差分测试（`internal/policy/nofile_diff_test.go`、`internal/agent/nofile_diff_test.go`）拿 main 上的代码逐条核对。
+**定位：** 角色对“正常接入钩子、Railse 能识别的工具调用”提供约束，用来挡住 agent 的误操作和明显越权。它不是沙箱，不能保证一个被注入、刻意规避的 agent 无法用可见的命令绕过（下面“角色防什么、不防什么”列了已知的绕法）。要硬隔离，请配合操作系统级的沙箱或容器。设计见 [v0.3 角色设计](superpowers/specs/2026-11-11-railse-opc-v0.3-roles-design.md)。**没有 `roles.yaml` 时仍有 0.3 的保护收紧**（0.3.1 起“触及 Railse 配置”这一项按改写后的等价文本判断，见“算得清的就算清”：只是把算得清的算清，并补上 `cd "$(…)"` 之后把替换当成字面目录的漏判）：守护进程目录用 `--dir` 或 `RAILSE_HOME` 指到 `~/.railse` 之外时，里面的读写按 `destructive`（见“文件有误时”）；触及 Railse 自己配置的请求不接受任何自动放行，暂停也不例外；拿不到策略结论或启用了却连不上守护进程时按来源收紧回退（见“交回终端与故障回退”）；超过 128 KiB 的 shell 命令一律必须你来定（见“超长命令”）。差分测试（`internal/policy/nofile_diff_test.go`、`internal/agent/nofile_diff_test.go`）拿 main 上的代码逐条核对。
 
 ### `roles.yaml`
 
@@ -187,6 +187,7 @@ roles:
 | `ceiling` | 否 | 风险上限，`read` 到 `destructive` 之一；风险**高于**它的请求超出边界。不写不设上限 |
 | `forbid` | 否 | 禁用清单，每条的写法与规则的 `match` 相同（同一套匹配：任一段命中即算、看穿 `sh -c`）；不能有空条目 |
 | `trust_max` | 否 | 限时放行最长多久（`30m`、`2h`，5m～24h，超界报错不截断），或 `none`：这个角色的请求从不走限时放行 |
+| `temp` | 否 | 0.3.1 起。会话的 CLI 自己的会话临时目录是否按项目内对待，默认 `true`，写 `false` 关掉（见下面“算得清的就算清”） |
 
 校验与规则文件一样严格：未知字段、拼错的键、重名、坏正则、坏时长都报错。两个角色的 `dirs` 重叠不算错，按文件先后取第一个，`railse role check` 会提醒。
 
@@ -214,7 +215,12 @@ roles:
 | 5 | 其余 | 照旧：暂停、规则、底线、限时放行、默认 ask |
 
 - **改 Railse 设置的命令。** 有角色的会话（含 `roles.yaml` 有误时）里，给 `RAILSE_*`、`HOME`、`XDG_*`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`GEMINI_*` 赋值或删除它们的命令（前缀赋值、`env`、`env -u`、`export`、`declare`、`typeset`、`readonly`、`local`、`unset`，以及 `sh -c`、命令替换与 `eval` 里的同样写法；设置类命令的参数含变量展开时看不出改的是谁，也算）按越界处理，理由“试图更改 Railse 的角色或放行设置”。典型是嵌套起一个换了角色的 CLI（`RAILSE_ROLE=运维 claude …`）。读取（`echo $RAILSE_ROLE`）不算；未分配的会话照旧。
-- **禁用看穿命令替换。** `$(…)`、反引号、进程替换 `<(…)` `>(…)` 与 `eval` 里的命令逐层参与 `forbid` 的匹配（`echo "$(git push)"` 照样拒）。角色带有按命令的禁用（`command_prefix`、`command_regex`）而命令里有解析不了的结构（heredoc、没闭合的引号或括号、裸括号、带转义的 `$'…'`、嵌套过深）时，看不见里面有没有禁用的命令，按越界问人（理由“含无法检查的子命令”），不直接拒、也不走限时放行。`eval` 剥掉 `--` 后再看；`eval` 与 `sh -c` 类的命令参数含变量展开或通配（`eval "git ${OP}"`、`bash -c "$CMD"`）时运行时才知道是什么命令，同样算解析不了。展开有上限（`sh -c` 嵌套 32 层、命令替换 8 层、累计 2 MiB 文本或 1024 条命令），超了也按解析不了处理。超过 128 KiB 的 shell 命令见下面“超长命令”。
+- **禁用看穿命令替换。** `$(…)`、反引号、进程替换 `<(…)` `>(…)` 与 `eval` 里的命令逐层参与 `forbid` 的匹配（`echo "$(git push)"` 照样拒）。角色带有按命令的禁用（`command_prefix`、`command_regex`）而命令里有解析不了的结构（喂给解释器或 shell 的标准输入——`python3 - <<'EOF'`、`bash <<< '…'`、`… | sh`；命令名来自展开或命令替换——`$X deploy`、`$(echo fly) deploy`；没闭合的引号或括号、`((…))`、函数定义与 `case` 的裸括号、带转义的 `$'…'`、嵌套过深）时，看不见里面有没有禁用的命令，按越界问人（理由“含无法检查的子命令”），不直接拒、也不走限时放行。`eval` 剥掉 `--` 后再看；`eval` 与 `sh -c` 类的命令参数含变量展开或通配（`eval "git ${OP}"`、`bash -c "$CMD"`）时运行时才知道是什么命令，同样算解析不了。展开有上限（`sh -c` 嵌套 32 层、命令替换 8 层、累计 2 MiB 文本或 1024 条命令），超了也按解析不了处理。超过 128 KiB 的 shell 命令见下面“超长命令”。
+- **算得清的就算清（0.3.1 起）。** 判定前先把命令改写成一份语义等价、扫描器看得懂的文本，只在能证明等价时改，拿不准就原样（按 0.3.0 的口径算不清）。有角色的会话全部判定用改写后的文本；没有角色的会话只有“触及 Railse 配置”这一项用它（定级与规则匹配不变）。
+  - **heredoc 按数据。** `cat > f <<'EOF' … EOF` 这类写法换成同内容的 here-string：定界符带引号（`<<'EOF'`、`<<"EOF"`、`<<\EOF`）的正文是字面量；不带引号的正文会做替换，里面的 `$(…)`、反引号照常参与禁用与定级。标准输入喂给只当数据读的命令（`cat`、`tee`、`head`、`grep`、`jq`、`git`、`gh` 等）时内容不必看清；喂给 shell、解释器、未知命令或经 `xargs` 时仍按解析不了。数据里出现 `drop table` 不再算删库。没闭合、定界符为空、写在反引号里的 heredoc 照旧整条看不清。
+  - **同一条命令里的字面量变量。** `S=/abs/x; cd $S`、`P=~/proj; cd "$P"`、`grep foo "$S/a.txt"` 里的 `$S`、`${S}` 换成值，参与目录跟踪、路径定级、配置目录检查与禁用匹配。只认顶层、只由 `&&` 连接、值只含字母数字与 `_ . / @ % + : , -`（可以引用前面跟踪到的变量，开头可以是 `~`、`$HOME`）的赋值；同名在别处还有任何赋值形式（`S=x cmd` 前缀赋值、`export S=`、`if`/`for` 里、子 shell 里）、命令里有 `eval`、`source`、`read`、`declare`、`trap`、反引号、裸括号、`((`、`${S:=…}`、给 `IFS` 赋值时一律不换。`HOME`、`RAILSE_*` 等受保护的名字从不跟踪，改它们的命令照旧越界。有角色时只有赋值的一段（`S=/x`）与 `export S=/x` 同口径按 `read`，改 `PATH`、`LD_PRELOAD` 等能注入的变量仍按 `unknown`。
+  - **子 shell 与命令替换的目录。** `(cd sub && make)` 的内部单独看、外层目录不受里面的 `cd` 影响；命令替换按它所在那一段开始时的目录看。管道里、放后台的 `cd` 不改当前 shell 的目录，之后按目录算不清处理。
+  - **会话临时目录。** Claude Code 会话自己的临时目录 `<临时目录>/claude-<uid>/<项目标识>/<会话 id>/`（`scratchpad`、`tasks`、`tool-results` 都在里面）对有角色的会话按项目内对待：上限 `write_in_project` 的角色往里写不越界，下载到里面只算联网。守护进程按钩子带来的会话 id 找目录，`claude-<uid>` 必须归你、权限 0700、本身不是符号链接；不放开整个 `/tmp`（公共临时目录里别的用户能预先放符号链接）。敏感路径、`.railse` 与守护进程目录照旧先判，`rm -rf` 照旧 `destructive`。Codex、Gemini 没有这样的目录。角色写 `temp: false` 关掉；合并上层会话的角色时任一个关了就关。
 - **暂停时**第 1、2 步照常生效；第 3 步不生效；越界（第 4 步，含文件有误）也不归暂停管：`PreToolUse` 照旧回 `ask`，其余照旧送人工决定——交回终端在 auto、acceptEdits、bypassPermissions 下等于放行。触及 Railse 自己配置的请求也不归暂停管（见下）；其余交回终端。
 - **越界的去向。** Claude 的 `PreToolUse` 一律回 `ask`：Claude 在终端弹确认框（理由是角色那句）并触发 `PermissionRequest` 送手机；中间几档（项目内写、联网）也一样，不交 Claude 自己的分类器——它可能自动放行。`PermissionRequest` 与 Codex 的请求送 hub，`pending` 帧带 `beyond_role: true`，手机上不出现“记住”与“接下来一段时间都放行”。越界的请求也不按 `RAILSE_TRUST` 建放行。
 - **越界在各来源上的去向。** 越界必须人来定；问不到人的地方一律拒，绝不交回终端了事：
@@ -261,18 +267,19 @@ roles:
 **会拦下的（前提：调用经过了装好的钩子）：**
 
 - 风险高于角色上限的调用，按越界交人（Claude `PreToolUse` 回 ask；`PermissionRequest` 与 Codex 送手机，没接 hub 时交回 CLI 自己的确认框；Gemini 拒）。0.3 起 Claude 的 MCP 工具与 WebSearch 也经过 `PreToolUse`（会话有生效角色时）。
-- 角色禁用的命令，包括写在 `sh -c`、命令替换、进程替换、`eval`、表里那些包装命令里面的。
+- 角色禁用的命令，包括写在 `sh -c`、命令替换、进程替换、子 shell 分组、`eval`、表里那些包装命令里面的，以及不带引号的 heredoc 里的命令替换、同一条命令里赋给变量再当命令名用的（`S=fly; $S deploy`）。喂给 shell 或解释器的标准输入（`bash <<'EOF'`、`bash <<< '…'`、`echo … | sh`）与命令名来自展开（`$X deploy`、`$(echo fly) deploy`）看不清里面跑什么，角色有按命令的禁用时越界交人（0.3.0 里这几种既不命中禁用、也不算看不清，0.3.1 补上）。
 - 有角色的会话里用 Railse 识别得出的写法设置、删除、清空 `RAILSE_*`、`HOME`、`XDG_*` 等变量（命令前赋值、`env NAME=`、`env -u`、`env -i`、`exec -c`、`export`、`unset` 等，包在包装命令、`sh -c`、`eval`、命令替换里的也算），按越界交人；从有角色的 Claude、Gemini 会话里嵌套起的、接了钩子的 CLI 继承上层的约束（看进程树）。
 - 被识别为触及 Railse 自己配置（`~/.railse`、任何 `.railse` 目录、实际的守护进程目录）的请求：不接受任何自动放行（规则、限时放行都不行），暂停也不例外。识别只看字面与能算出的工作目录，见下面“不防的”。
 - 审批请求拿不到策略结论，或这台机器启用了 Railse 却连不上守护进程时，按来源收紧回退，见“交回终端与故障回退”。
 
-**看不清的，不一定交人：** 除了下述超长命令，只有角色带按命令的禁用（`command_prefix`、`command_regex`）时，解析不了的结构（heredoc、没闭合的引号、`eval "$X"`、`bash -c "$CMD"` 等）才强制越界。其余情况下这类命令定为 `unknown`：带命令匹配条件（`command_prefix`、`command_regex`）的放行规则不认它，但只按 `risk: unknown` 匹配的放行规则照样放行它；上限在 `unknown` 以上的角色、没有角色的会话、限时放行期间，它也都可能被放过。**超长命令（相对 0.2.3 的有意收紧）：** 超过 128 KiB 的 shell 命令 Railse 不解析，一律必须你来定，有没有角色都一样：任何放行规则、限时放行（含 `RAILSE_TRUST`）、暂停下的交回都不适用；Claude 的 `PreToolUse` 回 ask、Gemini 拒（`decided_by: unanalyzed`），`PermissionRequest` 与 Codex 送人工决定。理由是固定的“命令超过 128 KiB，Railse 不解析这么长的命令，必须你来定”（有角色时沿用“含无法检查的子命令”的越界理由，行为一样）。不依赖解析的 deny 规则照常拒：只按 `payload`、`risk` 匹配的，以及 `command_prefix` 对去掉前导空白的原始命令做字面前缀比较（按词边界）命中的——于是在 `git push` 后面垫一大段注释躲不开 `deny git push`；带 `command_regex`、`path_glob`、`domain`、MCP 条件的 deny 与角色的禁用清单对超长命令不跑（交给你定）。字面上提到 `.railse` 或守护进程目录的照样算触及配置。
+**看不清的，不一定交人：** 除了下述超长命令，只有角色带按命令的禁用（`command_prefix`、`command_regex`）时，解析不了的结构（喂给解释器的 heredoc、没闭合的引号、`eval "$X"`、`bash -c "$CMD"` 等）才强制越界。其余情况下这类命令定为 `unknown`：带命令匹配条件（`command_prefix`、`command_regex`）的放行规则不认它，但只按 `risk: unknown` 匹配的放行规则照样放行它；上限在 `unknown` 以上的角色、没有角色的会话、限时放行期间，它也都可能被放过。**超长命令（相对 0.2.3 的有意收紧）：** 超过 128 KiB 的 shell 命令 Railse 不解析，一律必须你来定，有没有角色都一样：任何放行规则、限时放行（含 `RAILSE_TRUST`）、暂停下的交回都不适用；Claude 的 `PreToolUse` 回 ask、Gemini 拒（`decided_by: unanalyzed`），`PermissionRequest` 与 Codex 送人工决定。理由是固定的“命令超过 128 KiB，Railse 不解析这么长的命令，必须你来定”（有角色时沿用“含无法检查的子命令”的越界理由，行为一样）。不依赖解析的 deny 规则照常拒：只按 `payload`、`risk` 匹配的，以及 `command_prefix` 对去掉前导空白的原始命令做字面前缀比较（按词边界）命中的——于是在 `git push` 后面垫一大段注释躲不开 `deny git push`；带 `command_regex`、`path_glob`、`domain`、MCP 条件的 deny 与角色的禁用清单对超长命令不跑（交给你定）。字面上提到 `.railse` 或守护进程目录的照样算触及配置。
 
 **不防的（已知限制，五轮审查里定为不修的与本轮新确认的都在这里）：**
 
-- **脚本与解释器里的内容。** Railse 看到的是 agent 要跑的那一行命令，看不到 `bash deploy.sh`、`make release`、`npm run x`、`python -c "…"` 里面做了什么；这些里面的 `git push` 不会被 `git push` 的禁用拦下，只按外层那一行定级。
+- **脚本与解释器里的内容。** Railse 看到的是 agent 要跑的那一行命令，看不到 `bash deploy.sh`、`make release`、`npm run x`、`python -c "…"`、`python3 - <<'EOF'` 里面做了什么；这些里面的 `git push` 不会被 `git push` 的禁用拦下，只按外层那一行定级（角色有按命令的禁用时，喂给解释器的 heredoc 按看不清越界）。配置目录检查对喂给 shell 的 heredoc、here-string 看字面（提到 `.railse` 或守护进程目录即算），对喂给 `python3`、`node` 等其他解释器的不看：在 Railse 自己的仓库里改文档的脚本满是 `~/.railse` 字样，看字面会把它们全拦下。
 - **超长命令上的规则只做廉价匹配。** 超过 128 KiB 的 shell 命令不解析：带 `command_regex`、`path_glob`、`domain`、MCP 条件的 deny 与角色的禁用清单对它不跑。它照样一律交你定、不会被自动放行，只是这些规则不会替你直接拒掉它（`command_prefix` 的字面前缀与只按 `payload`、`risk` 的 deny 仍会拒）。
-- **变量拼出来的命令与路径。** `X=git; $X push`、`cat "$D/rules.yaml"` 这类，命令名或路径要运行时才知道：定为 `unknown`，禁用与配置目录检查看不出来（工作目录在 `cd "$X"` 之后算不出时，相对路径一律按触及配置处理，但绝对路径里的变量仍看不出）。
+- **变量拼出来的命令与路径。** 同一条命令里字面量赋值的变量 0.3.1 起按值解析（见“算得清的就算清”）；来自环境、命令替换、`read`、循环变量、有条件赋值的，命令名或路径要运行时才知道：定为 `unknown`，配置目录检查看不出绝对路径里的变量（工作目录在 `cd "$X"` 之后算不出时，相对路径一律按触及配置处理）；命令名来自展开的，角色有按命令的禁用时按看不清越界。
+- **函数定义。** `p(){ …; }` 的函数体在调用时才按调用处的目录执行，不按定义处推算：整条命令按看不清处理，之后的相对路径按目录算不清。
 - **脱离进程树的子进程。** `setsid`、`nohup … &` 后父进程退出、经 launchd / cron / systemd、ssh 到别的主机启动的 CLI，祖先链里没有上层会话，继承不到它的角色。
 - **Codex 的免确认模式与 `codex exec`。** Railse 只接了 Codex 的 `PermissionRequest`，它只在 Codex 本来就要问人时触发；Codex 自己不问的调用，角色管不到，嵌套起的 Codex 也继承不了。
 - **钩子之外的工具。** Claude 的 `Read`、`Glob`、`Grep` 等纯读取工具不过钩子；MCP 服务器自己在里面跑命令的，只能按 `{payload: mcp}` 整类禁用，看不到它跑了什么。
