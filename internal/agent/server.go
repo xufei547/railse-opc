@@ -393,6 +393,10 @@ func (s *Server) evaluate(req proto.Request) (policy.Payload, policy.Decision, p
 	pctx := policy.Context{ProjectRoot: root, HomeDir: s.cfg.HomeDir, MachineID: s.cfg.MachineID, ProtectedDirs: s.protected}
 	pctx.Role = s.sessionRole(&req.Session, pctx.Root(), cwd, true)
 	pctx.Role = s.inheritRole(&req, pctx.Role)
+	if pctx.Role != nil {
+		// 会话的 CLI 自己的临时目录（见 scratch.go）：只有有角色的会话用得到，没角色时不去读目录
+		pctx.ScratchDirs = sessionScratchDirs(req.Session)
+	}
 	if req.AncestrySource != ancestryUnverified {
 		s.recordEffective(req.Session, pctx.Role) // 核实不了祖先链时不动已记下的（含继承的）生效角色
 	} else if name, ok := s.effectiveName(req.Session); ok {

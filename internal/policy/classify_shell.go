@@ -172,7 +172,7 @@ func classifySegment(seg segment, cwd string, ctx Context) Risk {
 	risk = maxRisk(risk, classifyRedirects(seg, argv, cwd, ctx))
 	// 工作目录（跟踪 cd 之后，或载荷的 Cwd）在项目外时，按项目内改动定级的段一律按项目外：
 	// 不做路径分析的写命令（git init、git commit、make）改的就是工作目录。项目根为空时没有目录在项目内
-	if risk == RiskWriteInProject && !isWithin(cwd, ctx.ProjectRoot) {
+	if risk == RiskWriteInProject && !ctx.inProject(cwd) {
 		risk = RiskWriteOutside
 	}
 	return risk
@@ -181,10 +181,31 @@ func classifySegment(seg segment, cwd string, ctx Context) Risk {
 // classifyWords 给去掉包装后的命令词定级（命令表、参数的可解析性与敏感路径），再加上这一段的重定向与输入（见 classifyRedirects）。
 func classifyWords(seg segment, argv []string, flags []wordFlags, cwd string, ctx Context) Risk {
 	risk := RiskUnknown // 没有命令、只有重定向时也要看重定向与输入
+	if ctx.Role != nil && pureAssignment(seg) {
+		// 有角色时（0.3.1 起），只有赋值的一段（S=/x）与 export S=/x 同口径：设当前 shell 的变量，本身不读写任何东西；
+		// 能改后面命令行为的（PATH、LD_PRELOAD 等，见 injectEnv）仍按 unknown。没有角色时照旧整段按 unknown
+		if assignsInjectedEnv(seg.argv) {
+			return RiskUnknown
+		}
+		return RiskRead
+	}
 	if len(argv) > 0 {
 		risk = classifyArgvWords(argv, flags, cwd, ctx, false)
 	}
 	return risk
+}
+
+// pureAssignment 报告这一段只有赋值（NAME=value、NAME+=value），没有命令。
+func pureAssignment(seg segment) bool {
+	if len(seg.argv) == 0 {
+		return false
+	}
+	for _, w := range seg.argv {
+		if !isAssignWord(w) {
+			return false
+		}
+	}
+	return true
 }
 
 // classifyArgvWords 给一条命令的词定级：命令表、参数无法解析时至少 unknown、参数里有敏感路径按 destructive；
@@ -199,7 +220,7 @@ func classifyArgvWords(argv []string, flags []wordFlags, cwd string, ctx Context
 	if touchesSensitiveWords(args, argFlags, cwd, ctx) {
 		risk = maxRisk(risk, RiskDestructive)
 	}
-	if outside && risk == RiskWriteInProject && !isWithin(cwd, ctx.ProjectRoot) {
+	if outside && risk == RiskWriteInProject && !ctx.inProject(cwd) {
 		risk = RiskWriteOutside
 	}
 	return risk
@@ -236,7 +257,7 @@ func classifyRedirects(seg segment, argv []string, cwd string, ctx Context) Risk
 	}
 	// 工作目录（跟踪 cd 之后，或载荷的 Cwd）在项目外时，按项目内改动定级的段一律按项目外：
 	// 不做路径分析的写命令（git init、git commit、make）改的就是工作目录。项目根为空时没有目录在项目内
-	if risk == RiskWriteInProject && !isWithin(cwd, ctx.ProjectRoot) {
+	if risk == RiskWriteInProject && !ctx.inProject(cwd) {
 		risk = RiskWriteOutside
 	}
 	return risk

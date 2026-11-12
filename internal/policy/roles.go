@@ -105,6 +105,8 @@ type Role struct {
 	Ceiling  *Risk      `yaml:"ceiling,omitempty"`
 	Forbid   []Match    `yaml:"forbid,omitempty"`
 	TrustMax TrustLimit `yaml:"trust_max,omitempty"`
+	// Temp（0.3.1 起）为 nil 或 true 时，会话的 CLI 自己的会话临时目录（见 Context.ScratchDirs）按项目内对待；写 false 关掉。
+	Temp *bool `yaml:"temp,omitempty"`
 
 	// compiled 是 Forbid 编好的形状（deny 语义，见 forbidRules），ParseRoleSet 预先编好；代码直接构造的角色在判定时现编。
 	compiled []compiledRule
@@ -150,6 +152,10 @@ func CombineRoles(own *Role, inherited []*Role) *Role {
 		c.Forbid = append(c.Forbid, r.Forbid...)
 		c.compiled = append(c.compiled, r.forbidRules()...)
 		c.TrustMax = shorterTrust(c.TrustMax, r.TrustMax)
+		if !r.TempOn() {
+			off := false
+			c.Temp = &off // 取严：任一个关了就关
+		}
 		if r.broken != "" && c.broken == "" {
 			c.broken = r.broken
 		}
@@ -188,6 +194,9 @@ func (r *Role) territoryRoles() []*Role {
 	}
 	return []*Role{r}
 }
+
+// TempOn 报告会话临时目录是否按项目内对待：没写或写 true 为真。
+func (r *Role) TempOn() bool { return r == nil || r.Temp == nil || *r.Temp }
 
 // Inherited 返回合并进来的上层会话的角色名（没有合并过为空）。
 func (r *Role) Inherited() []string { return r.inherited }

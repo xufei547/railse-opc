@@ -302,7 +302,7 @@ func resolvedPathRisk(p, cwd string, ctx Context) Risk {
 		return RiskRead
 	case ctx.sensitive(abs):
 		return RiskDestructive
-	case isWithin(abs, ctx.ProjectRoot):
+	case ctx.inProject(abs):
 		return RiskWriteInProject
 	default:
 		return RiskWriteOutside

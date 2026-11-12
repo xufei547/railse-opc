@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/xufei547/railse-opc/internal/policy"
@@ -198,8 +201,25 @@ func replaySummary(rs []replayResult) string {
 	return b.String()
 }
 
-// replayRoleContext 补上守护进程给有角色的会话带的上下文（随版本变化，回放前后各一份）。
-func replayRoleContext(ctx *policy.Context) {}
+// replayRoleContext 补上守护进程给有角色的会话带的上下文：会话临时目录。样本里没有会话 id，按“本机现有的任何会话”近似
+// （scratchDirsUnder 对每个会话 id 各找一次），比真实守护进程宽，只影响回放数字。
+func replayRoleContext(ctx *policy.Context) { ctx.ScratchDirs = replayScratch() }
+
+var replayScratch = sync.OnceValue(func() []string {
+	var out []string
+	for _, root := range scratchRoots() {
+		base := filepath.Join(CleanCwd(root), "claude-"+strconv.Itoa(os.Geteuid()))
+		sessions, _ := filepath.Glob(filepath.Join(base, "*", "*"))
+		for _, s := range sessions {
+			for _, d := range scratchDirsUnder(scratchRoots(), os.Geteuid(), filepath.Base(s)) {
+				if !slices.Contains(out, d) {
+					out = append(out, d)
+				}
+			}
+		}
+	}
+	return out
+})
 
 // trustWindow 是样本里一次限时放行至少生效的时间段（按它放行的第一条到最后一条）与它覆盖的项目根。
 type trustWindow struct {

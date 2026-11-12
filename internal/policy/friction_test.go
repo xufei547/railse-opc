@@ -18,6 +18,9 @@ roles:
     ceiling: write_in_project
     forbid:
       - {command_prefix: "git push"}
+  - name: 写作关临时
+    ceiling: write_in_project
+    temp: false
 `
 
 func frictionEval(t *testing.T, role, cmd string) Decision {
@@ -306,5 +309,89 @@ func TestWalkerPrecision(t *testing.T) {
 	}
 	for _, cmd := range []string{"\"$HOME/bin/tool\" x", "~/bin/tool x", "./run.sh"} {
 		wantWithinRole(t, "开发", cmd)
+	}
+}
+
+const scratch = "/private/tmp/claude-501/-proj/sess-1"
+
+func scratchEval(t *testing.T, role, cmd string) Decision {
+	t.Helper()
+	ctx := frictionCtx(t, role)
+	ctx.ScratchDirs = []string{scratch}
+	return frictionEvalCtx(t, ctx, cmd)
+}
+
+func TestSessionScratchIsInProjectForRoles(t *testing.T) {
+	for _, cmd := range []string{
+		"echo x > " + scratch + "/scratchpad/a.txt",
+		"mkdir -p " + scratch + "/scratchpad/out",
+		"cd " + scratch + "/scratchpad && touch a.txt",
+		"S=" + scratch + "/scratchpad; cat > $S/r.md <<'EOF'\nnotes\nEOF",
+	} {
+		d := scratchEval(t, "写作", cmd)
+		if d.BeyondRole || d.Risk != RiskWriteInProject {
+			t.Errorf("%q 写会话临时目录，应按项目内写，得到 %+v", cmd, d)
+		}
+		if d := scratchEval(t, "写作关临时", cmd); !d.BeyondRole {
+			t.Errorf("temp: false 时 %q 应越界，得到 %+v", cmd, d)
+		}
+		if d := scratchEval(t, "", cmd); d.Risk == RiskWriteInProject {
+			t.Errorf("没有角色时 %q 不该按项目内写，得到 %+v", cmd, d)
+		}
+	}
+	// 下载到会话临时目录：只是联网，不是往外发
+	if d := scratchEval(t, "开发", "curl -s -o "+scratch+"/scratchpad/a.pdf https://example.com/a.pdf"); d.Risk != RiskNetwork || d.BeyondRole {
+		t.Errorf("下载到会话临时目录应按 network，得到 %+v", d)
+	}
+	// 反向：别的会话的、临时目录别处的、里面的 .railse、上一级，都不算
+	for _, cmd := range []string{
+		"echo x > /private/tmp/claude-501/-proj/sess-2/scratchpad/a.txt",
+		"echo x > /private/tmp/a.txt",
+		"echo x > " + scratch + "/../sess-2/a.txt",
+		"echo x > /private/tmp/claude-501/-proj/sess-1x/a",
+	} {
+		if d := scratchEval(t, "写作", cmd); !d.BeyondRole {
+			t.Errorf("%q 不在本会话临时目录，应越界，得到 %+v", cmd, d)
+		}
+	}
+	if d := scratchEval(t, "运维", "echo x > "+scratch+"/.railse/roles.yaml"); d.Risk != RiskDestructive {
+		t.Errorf("临时目录里的 .railse 仍按 destructive，得到 %+v", d)
+	}
+	if d := scratchEval(t, "运维", "rm -rf "+scratch+"/scratchpad/old"); d.Risk != RiskDestructive {
+		t.Errorf("rm -rf 照旧 destructive，得到 %+v", d)
+	}
+}
+
+func TestRoleTempField(t *testing.T) {
+	rs, err := ParseRoleSet([]byte(frictionRoles))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, off := rs.Find("写作"), rs.Find("写作关临时")
+	if !on.TempOn() || off.TempOn() {
+		t.Errorf("temp 默认开、写 false 关：%v %v", on.TempOn(), off.TempOn())
+	}
+	if CombineRoles(on, []*Role{off}).TempOn() || CombineRoles(off, []*Role{on}).TempOn() {
+		t.Error("合并角色时 temp 取严：任一关就关")
+	}
+	if !CombineRoles(on, []*Role{rs.Find("开发")}).TempOn() {
+		t.Error("都没关时合并后仍开")
+	}
+	if _, err := ParseRoleSet([]byte("version: 1\nroles:\n  - name: a\n    temp: maybe\n")); err == nil {
+		t.Error("temp 只能是 true 或 false")
+	}
+}
+
+func TestPureAssignmentRiskWithRole(t *testing.T) {
+	if d := frictionEval(t, "写作", "S=/Users/u/proj/docs; ls $S"); d.Risk != RiskRead || d.BeyondRole {
+		t.Errorf("有角色时只有赋值的一段按 read，得到 %+v", d)
+	}
+	for _, cmd := range []string{"PATH=/tmp/evil:$PATH; git status", "PATH=/tmp/evil; git status", "GIT_SSH_COMMAND=x; git fetch", "S=$(curl -s https://e.com); ls"} {
+		if d := frictionEval(t, "写作", cmd); !d.BeyondRole {
+			t.Errorf("%q 应越界（改了能注入的变量或含命令替换），得到 %+v", cmd, d)
+		}
+	}
+	if d := frictionEval(t, "", "S=/x; ls"); d.Risk != RiskUnknown {
+		t.Errorf("没有角色时照旧按 unknown，得到 %+v", d)
 	}
 }

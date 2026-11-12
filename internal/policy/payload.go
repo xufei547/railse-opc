@@ -57,6 +57,26 @@ type Context struct {
 	// 敏感路径表一样按 destructive。默认的 ~/.railse 已在敏感路径表里；用 --dir 或 RAILSE_HOME 指到别处时靠它，免得 agent 改角色、
 	// 规则与放行表被当成项目内写入自动放行。比较同敏感路径表（折叠大小写），不解析符号链接（守护进程把真实路径也带上）。
 	ProtectedDirs []string
+	// ScratchDirs（0.3.1 起）是这个会话的 CLI 自己的会话临时目录（绝对路径，原样与解析后两种写法），由守护进程按会话 id 找出并核对
+	// 归属（见 agent.sessionScratchDirs）。有角色且角色没关 temp 时，里面的路径按项目内对待（见 inProject）；没有角色时不用。
+	ScratchDirs []string
+}
+
+// inProject 判断绝对路径在项目内：在项目根内，或（有角色且角色没关 temp 时）在会话临时目录内。敏感路径与受保护目录由调用方
+// 先判（resolvedPathRisk 的顺序），在临时目录里也照样是 destructive。
+func (c Context) inProject(abs string) bool {
+	if isWithin(abs, c.ProjectRoot) {
+		return true
+	}
+	if c.Role == nil || !c.Role.TempOn() {
+		return false
+	}
+	for _, d := range c.ScratchDirs {
+		if d != "" && filepath.IsAbs(d) && isWithin(abs, filepath.Clean(d)) {
+			return true
+		}
+	}
+	return false
 }
 
 // sensitive 判断绝对路径是否命中敏感路径表或在受保护目录内。
