@@ -1,0 +1,182 @@
+package policy
+
+import "testing"
+
+// v0.3.1 降误报：每一类既有正向（常见写法不再误报）也有反向（对应的绕过写法仍被拦）。
+// 角色“开发”：上限 network，按命令禁用 fly；“写作”：上限 write_in_project，按命令禁用 git push。
+
+const frictionRoles = `
+version: 1
+roles:
+  - name: 开发
+    ceiling: network
+    forbid:
+      - {command_prefix: "fly"}
+  - name: 写作
+    ceiling: write_in_project
+    forbid:
+      - {command_prefix: "git push"}
+`
+
+func frictionEval(t *testing.T, role, cmd string) Decision {
+	t.Helper()
+	return frictionEvalCtx(t, frictionCtx(t, role), cmd)
+}
+
+func frictionCtx(t *testing.T, role string) Context {
+	t.Helper()
+	rs, err := ParseRoleSet([]byte(frictionRoles))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := Context{ProjectRoot: roleHome + "/proj", HomeDir: roleHome}
+	if role != "" {
+		if ctx.Role = rs.Find(role); ctx.Role == nil {
+			t.Fatalf("没有角色 %s", role)
+		}
+	}
+	return ctx
+}
+
+func frictionEvalCtx(t *testing.T, ctx Context, cmd string) Decision {
+	t.Helper()
+	rs, err := ParseRuleSet([]byte(roleEngineRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := NewEngine(rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.Evaluate(shellAt(cmd), ctx)
+}
+
+// 不越界、不被禁用：只看角色边界，不看最后是放行还是交回。
+func wantWithinRole(t *testing.T, role, cmd string) Decision {
+	t.Helper()
+	d := frictionEval(t, role, cmd)
+	if d.BeyondRole || d.Forbidden {
+		t.Errorf("%q 在角色 %s 下不该越界或被禁用，得到 %+v", cmd, role, d)
+	}
+	return d
+}
+
+// 越界问人或被禁用拒绝，二者之一。
+func wantStopped(t *testing.T, role, cmd string) Decision {
+	t.Helper()
+	d := frictionEval(t, role, cmd)
+	if !d.BeyondRole && !d.Forbidden {
+		t.Errorf("%q 在角色 %s 下应当越界或被禁用，得到 %+v", cmd, role, d)
+	}
+	return d
+}
+
+func TestHeredocAsDataWithinRole(t *testing.T) {
+	for _, cmd := range []string{
+		"cat > notes.md <<'EOF'\nit's (fine) $(fly deploy) `fly x`\nEOF",
+		"cat >> notes.md <<\"EOF\"\nline\nEOF",
+		"cat <<\\EOF > notes.md\nline\nEOF",
+		"cat <<-'EOF' > notes.md\n\tindented\n\tEOF",
+		"git commit -F - <<'EOF'\nmsg with 'quote'\nEOF",
+		"git commit -m \"$(cat <<'EOF'\nmsg (with) 'parens'\nEOF\n)\"",
+		"cat > a.md <<'A' && cat > b.md <<'B'\none\nA\ntwo\nB",
+		"cat > notes.md <<EOF\nhello $USER at $(date)\nEOF",
+		"tee notes.md <<'EOF' >/dev/null\nx\nEOF",
+		"echo $(cat <<'EOF'\n)\nEOF\n)",
+		"cat > notes.md <<'EOF'\nDROP TABLE users; -- 文档里的例子\nEOF",
+	} {
+		d := wantWithinRole(t, "开发", cmd)
+		if d.Risk > RiskUnknown {
+			t.Errorf("%q 定级 %s，不该高于 unknown", cmd, d.Risk)
+		}
+	}
+	// 项目内写文件：写作角色（上限 write_in_project）下按项目内写自动放行
+	for _, cmd := range []string{
+		"cat > notes.md <<'EOF'\nit's fine\nEOF",
+		"cat >> notes.md <<'EOF'\n# 标题\n- (a) b\nEOF",
+	} {
+		d := wantWithinRole(t, "写作", cmd)
+		if d.Action != ActionAllow || d.Risk != RiskWriteInProject {
+			t.Errorf("%q 应按项目内写自动放行，得到 %+v", cmd, d)
+		}
+	}
+}
+
+func TestHeredocToInterpreterStillOpaque(t *testing.T) {
+	for _, cmd := range []string{
+		"bash <<'EOF'\nfly deploy\nEOF",
+		"sh -s <<'EOF'\nfly deploy\nEOF",
+		"python3 - <<'EOF'\nimport os; os.system('fly deploy')\nEOF",
+		"node <<'EOF'\nrequire('child_process').execSync('fly deploy')\nEOF",
+		"psql <<'EOF'\n\\! fly deploy\nEOF",
+		"xargs fly <<'EOF'\ndeploy\nEOF",
+		"cat <<'EOF' | bash\nfly deploy\nEOF",
+		"unknowntool run <<'EOF'\nfly deploy\nEOF",
+		"while read l; do echo $l; done <<'EOF'\nx\nEOF",
+		// here-string 本来就有，同一条规则：喂给解释器的看不见
+		"bash <<< 'fly deploy'",
+		"echo 'fly deploy' | bash",
+		"echo 'fly deploy' | sh -s",
+		// 不带引号的 heredoc 会做命令替换：里面的命令参与禁用
+		"cat > notes.md <<EOF\n$(fly deploy)\nEOF",
+		"cat > notes.md <<EOF\n`fly deploy`\nEOF",
+		"cat > notes.md <<EOF\n${X:-$(fly deploy)}\nEOF",
+		"cat > notes.md <<EOF\n'$(fly deploy)'\nEOF",
+		"cat > notes.md <<EOF\n\"$(fly deploy)\"\nEOF",
+		// 没闭合、拆不清的仍按 v0.3.0：整条看不清
+		"cat > notes.md <<'EOF'\nno end",
+		"cat > notes.md <<''\nx\n\n",
+		"echo `cat <<'EOF'\nx\nEOF\n`",
+	} {
+		wantStopped(t, "开发", cmd)
+	}
+	d := frictionEval(t, "开发", "cat > notes.md <<EOF\n$(fly deploy)\nEOF")
+	if !d.Forbidden {
+		t.Errorf("不带引号的 heredoc 里的 fly 应当命中禁用，得到 %+v", d)
+	}
+}
+
+func TestRewriteHeredocs(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"cat > f <<'EOF'\na'b\nEOF", "cat > f <<< 'a'\\''b'\n"},
+		{"cat > f <<EOF\nx \"q\" \\\" $(date) `id`\nEOF\necho next", "cat > f <<< \"x \\\"q\\\" \\\\\\\" $(date) `id`\"\necho next"},
+		{"cat <<-E\n\t\tx\n\tE", "cat <<< \"x\"\n"},
+		{"echo a <<< b", "echo a <<< b"},
+	}
+	for _, c := range cases {
+		got, ok := rewriteHeredocs(c.in)
+		if !ok || got != c.want {
+			t.Errorf("rewriteHeredocs(%q) = %q, %v；想要 %q", c.in, got, ok, c.want)
+		}
+	}
+	for _, bad := range []string{"cat <<EOF\nx", "cat <<\nx", "echo $((1<<2))", "echo `cat <<E\nx\nE\n`", "cat <<''\nx\n\n"} {
+		if got, ok := rewriteHeredocs(bad); ok || got != bad {
+			t.Errorf("rewriteHeredocs(%q) 应当失败并原样返回，得到 %q, %v", bad, got, ok)
+		}
+	}
+}
+
+// 没有角色时 heredoc 的判定与 v0.3.0 相同（整条按 unknown），只有“触及配置”这一项看改写后的文本。
+func TestHeredocNoRoleUnchanged(t *testing.T) {
+	d := frictionEval(t, "", "cat > notes.md <<'EOF'\nx\nEOF")
+	if d.Risk != RiskUnknown || d.Action != ActionAsk {
+		t.Errorf("没有角色时 heredoc 写文件应仍按 unknown 询问，得到 %+v", d)
+	}
+	// 数据里提到 ~/.railse 不是触及配置；喂给解释器的才算
+	if d := frictionEval(t, "", "cat > notes.md <<'EOF'\n改 ~/.railse/roles.yaml 的说明\nEOF"); d.ControlPlane {
+		t.Errorf("heredoc 数据里提到 .railse 不该算触及配置，得到 %+v", d)
+	}
+	// 喂给 python3 的代码不看字面（0.3.0 起就看不见，见 docs/agent-local-loop.md）
+	if d := frictionEval(t, "", "python3 - <<'EOF'\nopen('/Users/u/.railse/x')\nEOF"); d.ControlPlane {
+		t.Errorf("python3 的 heredoc 不看字面，得到 %+v", d)
+	}
+	for _, cmd := range []string{
+		"bash <<'EOF'\ncp x ~/.railse/roles.yaml\nEOF",
+		"cat <<'EOF' | sh\ncp x ~/.railse/roles.yaml\nEOF",
+		"bash <<< 'cp x ~/.railse/roles.yaml'",
+	} {
+		if d := frictionEval(t, "", cmd); !d.ControlPlane {
+			t.Errorf("%q 喂给解释器的内容提到 .railse，应算触及配置，得到 %+v", cmd, d)
+		}
+	}
+}

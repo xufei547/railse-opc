@@ -218,22 +218,23 @@ func touchesControlPlane(p Payload, ctx Context) bool {
 		return p.Path != "" && (ctx.isControlPath(resolvePath(p.Path, p.Cwd, ctx.HomeDir)) || mentionsRailseDir(p.Path))
 	case PayloadShell:
 		if tooLongToAnalyze(p) {
-			// 不解析，只看字面：提到 .railse 或受保护目录的就算
-			folded := foldPath(p.Command)
-			if strings.Contains(folded, ".railse") {
-				return true
-			}
-			for _, d := range ctx.ProtectedDirs {
-				if d != "" && strings.Contains(folded, foldPath(filepath.Clean(d))) {
-					return true
-				}
-			}
-			return false
+			return literalTouchesControl(p.Command, ctx) // 不解析，只看字面
 		}
 		// 每一段的每一层（见 shellViews、walkLayers）：参数按这一层的工作目录解析（env -C、sudo -D、cd 之后，sh -c 里继承外层的），
 		// 重定向由外层 shell 在这一段开始时的目录做；工作目录算不清之后的相对路径一律算触及
 		views, _, _ := shellViews(p.Command, p.Cwd, ctx)
+		// 喂给 shell 的数据就是 shell 命令（bash <<'EOF'、sh <<< '…'、… | sh）：不展开它，但字面提到配置目录的算。
+		// 喂给 python3、node 等其他解释器的不看字面（与 0.3.0 相同，见 docs/agent-local-loop.md“不防什么”）：在 Railse 自己的
+		// 仓库里改文档的脚本满是 ~/.railse 字样，看字面会把它们全拦下
+		script := slices.ContainsFunc(views, func(v view) bool { return v.pipedScript })
 		for _, v := range views {
+			if len(v.seg.hereStrings) > 0 && (script || feedsShell(v.layers)) {
+				for _, h := range v.seg.hereStrings {
+					if literalTouchesControl(h, ctx) {
+						return true
+					}
+				}
+			}
 			for _, w := range v.seg.argv {
 				if mentionsRailseDir(w) {
 					return true
@@ -247,6 +248,20 @@ func touchesControlPlane(p Payload, ctx Context) bool {
 			if touchesControlWords(append(redirectPaths(v.seg.redirects), v.seg.inputs...), v.cwd, v.lost, ctx) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// literalTouchesControl 只看字面：文本里提到 .railse（不分大小写）或受保护目录的就算。
+func literalTouchesControl(text string, ctx Context) bool {
+	folded := foldPath(text)
+	if strings.Contains(folded, ".railse") {
+		return true
+	}
+	for _, d := range ctx.ProtectedDirs {
+		if d != "" && strings.Contains(folded, foldPath(filepath.Clean(d))) {
+			return true
 		}
 	}
 	return false

@@ -86,7 +86,7 @@ func explainSegment(seg segment, risk Risk, pipedScript, subst, download bool, c
 		return WhyDownloadRun
 	case pipedScript, subst:
 		return WhyPipedScript
-	case hasSQLDrop(seg.text):
+	case segmentSQLDrop(seg, ctx):
 		return WhySQLDrop
 	// 只认这一段本身是 sudo、doas：ssh 远端命令里的 sudo 分类器不看（只按联网定级），那时抬到 destructive 的另有原因（如 -i 的密钥文件）
 	case destructive && (name == "sudo" || name == "doas"):
@@ -231,7 +231,7 @@ func classifyRedirects(seg segment, argv []string, cwd string, ctx Context) Risk
 	}
 	// 输出重定向按目标路径定级，/dev/null 这类无害伪设备不算写
 	risk = maxRisk(risk, pathsRiskWords(redirectPaths(seg.redirects), seg.redirectFlags, cwd, ctx))
-	if hasSQLDrop(seg.text) {
+	if segmentSQLDrop(seg, ctx) {
 		risk = maxRisk(risk, RiskDestructive)
 	}
 	// 工作目录（跟踪 cd 之后，或载荷的 Cwd）在项目外时，按项目内改动定级的段一律按项目外：
@@ -592,6 +592,18 @@ func hasUnresolvable(args []string, flags []wordFlags, ctx Context) bool {
 		}
 	}
 	return false
+}
+
+// segmentSQLDrop 报告这一段像删表删库。有角色时（命令经过改写，heredoc 成了 here-string）喂给数据命令的 here-string
+// 不算：cat > notes.md <<'EOF' 写的文档里出现 drop table 不是删库；喂给 psql 之类的照样算。没有角色时按整段原文，同 0.3.0。
+func segmentSQLDrop(seg segment, ctx Context) bool {
+	if !hasSQLDrop(seg.text) {
+		return false
+	}
+	if ctx.Role == nil || len(seg.hereStrings) == 0 || !feedsData(walkLayers(seg.argv, seg.argvFlags, "", false, Context{})) {
+		return true
+	}
+	return hasSQLDrop(strings.Join(append(append(append([]string{}, seg.argv...), seg.redirects...), seg.inputs...), " "))
 }
 
 func hasSQLDrop(text string) bool {

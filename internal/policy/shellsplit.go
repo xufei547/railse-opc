@@ -11,6 +11,7 @@ type segment struct {
 	redirectFlags []wordFlags // 与 redirects 一一对应
 	inputs        []string    // 输入重定向的来源：<、<!、N<，以及来源不是 fd 的 <&
 	inputFlags    []wordFlags // 与 inputs 一一对应
+	hereStrings   []string    // <<< 的内容（去引号后）：喂给这一段标准输入的数据，喂给谁另判（见 feedsData）
 	subshell      bool        // 含无法静态分析的写法：命令替换、进程替换、裸括号、heredoc、带转义的 $'…'、未闭合引号、缺目标或认不出的重定向
 }
 
@@ -424,6 +425,8 @@ func resolveTokens(toks []token, subshell bool) segment {
 		case t.kind == tokIn, t.kind == tokInDup && !isFD(target.text):
 			seg.inputs = append(seg.inputs, target.text)
 			seg.inputFlags = append(seg.inputFlags, target.flags)
+		case t.kind == tokHereString:
+			seg.hereStrings = append(seg.hereStrings, target.text)
 		}
 	}
 	return seg
