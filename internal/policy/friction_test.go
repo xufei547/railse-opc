@@ -279,3 +279,32 @@ func TestTrackedVarsInDecisions(t *testing.T) {
 		t.Errorf("S=fly; $S deploy 应命中禁用，得到 %+v", d)
 	}
 }
+
+func TestWalkerPrecision(t *testing.T) {
+	// 命令替换按它所在那一段开始时的目录走，不再因外层任何一处 cd 一律算不清
+	for _, role := range []string{"", "开发"} {
+		if d := frictionEval(t, role, "cd sub && X=go$(sed -n 1p go.mod) go version"); d.ControlPlane {
+			t.Errorf("角色 %q：cd 之后的命令替换目录算得清，不该触及配置，得到 %+v", role, d)
+		}
+		if d := frictionEval(t, role, "cd \"$(mktemp -d)\" && cat roles.yaml"); !d.ControlPlane {
+			t.Errorf("角色 %q：cd 到算不清的目录之后的相对路径应算触及配置，得到 %+v", role, d)
+		}
+	}
+	// 管道里、后台的 cd 不改当前 shell 的目录（zsh 的管道末段例外）：按算不清，而不是跟过去
+	for _, cmd := range []string{"cd /tmp | cat roles.yaml", "cd /tmp & cat roles.yaml", "ls | cd /tmp; cat roles.yaml", "cd /tmp && ls & cat roles.yaml"} {
+		p := Payload{Type: PayloadShell, Command: cmd, Cwd: roleHome + "/.railse"}
+		ctx := frictionCtx(t, "开发")
+		rs, _ := ParseRuleSet([]byte(roleEngineRules))
+		e, _ := NewEngine(rs)
+		if d := e.Evaluate(p, ctx); !d.ControlPlane {
+			t.Errorf("%q 在 ~/.railse 里执行，cat 读的是 ~/.railse/roles.yaml，应算触及配置，得到 %+v", cmd, d)
+		}
+	}
+	// 命令名来自展开或命令替换：运行时才知道跑什么
+	for _, cmd := range []string{"$(echo fly) deploy", "$X deploy", "\"$X\" deploy", "f*y deploy", "env $X deploy"} {
+		wantStopped(t, "开发", cmd)
+	}
+	for _, cmd := range []string{"\"$HOME/bin/tool\" x", "~/bin/tool x", "./run.sh"} {
+		wantWithinRole(t, "开发", cmd)
+	}
+}

@@ -21,7 +21,9 @@ const (
 )
 
 // subPlaceholder 是把命令替换挖掉之后填回外层的占位词：外层仍是能扫描的普通命令，挖出的命令单独匹配。
-const subPlaceholder = "RAILSE_SUBST"
+// 占位词本身是一个变量展开（v0.3.1 起；原先是不带 $ 的字面词）：替换的结果运行时才知道，cd "$(…)" 之后的目录、
+// cp x "$(…)/y" 的路径都得按算不清处理，不能当成名叫 RAILSE_SUBST 的相对路径。
+const subPlaceholder = "$RAILSE_SUBST"
 
 // forbidCommands 返回 shell 命令里要逐条参与禁用匹配的命令文本（外层、sh -c 的内联、eval 的参数、命令替换的内部，见 shellViews），
 // 以及有没有解析不了、可能藏着命令的结构。工作目录与禁用无关，按空算。

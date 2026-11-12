@@ -517,9 +517,7 @@ func varSnapshots(r []rune, segs []scanned, shapes map[string]int, poison map[st
 		for _, n := range cond {
 			delete(cur, n) // 链里前面失败时这条赋值没执行
 		}
-		if b < len(segs)-1 && sepKind(r, segs[b].end, segs[b+1].start) == "bg" {
-			// 放后台的链在子 shell 里跑，里面的赋值不影响后面；上面已按 pureAnd 为假不跟踪
-		}
+		// 放后台的链在子 shell 里跑，里面的赋值不影响后面：上面已按 pureAnd 为假不跟踪
 		a = b + 1
 	}
 	for n, c := range shapes {
@@ -701,7 +699,7 @@ func substituteVars(r []rune, segs []scanned, snaps []map[string]string, orig st
 				after = r[i+ln]
 			}
 			braced := r[i+1] == '{'
-			if name != "" && !(i > 0 && r[i-1] == '~') && (braced || !strings.ContainsRune("[:({", after)) {
+			if name != "" && (i == 0 || r[i-1] != '~') && (braced || !strings.ContainsRune("[:({", after)) {
 				if val, ok := segAt(i)[name]; ok {
 					b.WriteString(val)
 					i += ln - 1
