@@ -353,6 +353,13 @@ var (
 	varAssignShape = regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_]*)\+?=`)
 )
 
+// 变量跟踪的工作量上限：段数与赋值形式数。超了整条不换（退回 0.3.0 的口径）：重算到不动点的每一轮都按段复制变量表，
+// 一条 128 KiB 的命令塞几千个赋值能把一次判定拖到秒级。正常命令远在上限之内。
+const (
+	maxVarSegments = 256
+	maxVarShapes   = 128
+)
+
 // varDisableWords 是能给当前 shell 的变量赋值、或让赋值语义算不清的命令（eval、source、trap DEBUG、read、declare -n 名字引用、
 // 函数、别名等）：命令里出现任何一个（任何位置的词），整条不跟踪。
 var varDisableWords = map[string]bool{
@@ -386,11 +393,15 @@ func trackVars(cmd, home string) string {
 	}
 	r := []rune(cmd)
 	segs, _, heredoc := scanShell(r)
-	if heredoc || len(segs) == 0 {
+	if heredoc || len(segs) == 0 || len(segs) > maxVarSegments {
 		return cmd
 	}
 	shapes := map[string]int{}
-	for _, m := range varAssignShape.FindAllStringSubmatch(cmd, -1) {
+	matches := varAssignShape.FindAllStringSubmatch(cmd, maxVarShapes+1)
+	if len(matches) > maxVarShapes {
+		return cmd
+	}
+	for _, m := range matches {
 		shapes[m[1]]++
 	}
 	if shapes["IFS"] > 0 {

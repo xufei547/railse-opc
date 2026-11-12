@@ -1,6 +1,11 @@
 package policy
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
 
 // v0.3.1 降误报：每一类既有正向（常见写法不再误报）也有反向（对应的绕过写法仍被拦）。
 // 角色“开发”：上限 network，按命令禁用 fly；“写作”：上限 write_in_project，按命令禁用 git push。
@@ -443,5 +448,26 @@ func TestSubshellGroupsSeenThrough(t *testing.T) {
 	wantWithinRole(t, "开发", "(cd sub && make)")
 	for _, cmd := range []string{"((x)); ls", "f() { ls; }; f", "a=(1 2); ls", "case $x in a) ls;; esac", "x=( $(ls) )"} {
 		wantStopped(t, "开发", cmd)
+	}
+}
+
+// 变量跟踪有工作量上限：段数或赋值形式太多时整条不换（退回 0.3.0 的口径），超长命令下判定也不能被拖慢。
+func TestTrackVarsWorkCap(t *testing.T) {
+	var b strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&b, "V%d=/a/%d; ", i, i)
+	}
+	b.WriteString("S=/x; cd $S")
+	in := b.String()
+	start := time.Now()
+	if got := trackVars(in, roleHome); got != in {
+		t.Errorf("段数超过上限时应原样返回")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("超过上限的命令应很快放弃，用了 %s", d)
+	}
+	// 上限之内照常换
+	if got := trackVars("S=/x; cd $S", roleHome); got != "S=/x; cd /x" {
+		t.Errorf("上限之内应照常替换，得到 %q", got)
 	}
 }
