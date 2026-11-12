@@ -12,6 +12,8 @@ roles:
     ceiling: network
     forbid:
       - {command_prefix: "fly"}
+  - name: 运维
+    ceiling: destructive
   - name: 写作
     ceiling: write_in_project
     forbid:
@@ -178,5 +180,102 @@ func TestHeredocNoRoleUnchanged(t *testing.T) {
 		if d := frictionEval(t, "", cmd); !d.ControlPlane {
 			t.Errorf("%q 喂给解释器的内容提到 .railse，应算触及配置，得到 %+v", cmd, d)
 		}
+	}
+}
+
+func TestTrackVars(t *testing.T) {
+	home := roleHome
+	same := func(in string) struct{ in, want string } { return struct{ in, want string }{in, in} }
+	cases := []struct{ in, want string }{
+		{"S=/a/b; cd $S; ls", "S=/a/b; cd /a/b; ls"},
+		{`S=/a; grep x "$S/c.txt" ${S}/d`, `S=/a; grep x "/a/c.txt" /a/d`},
+		{"P=~/proj; cd \"$P\" && make", "P=~/proj; cd \"" + home + "/proj\" && make"},
+		{"S=$HOME/x T=$S/y; cd $T", "S=$HOME/x T=$S/y; cd " + home + "/x/y"},
+		{"S='/a'; echo '$S' \"$S\" \\$S $(ls $S)", "S='/a'; echo '$S' \"/a\" \\$S $(ls /a)"},
+		{"cd /x && S=/a && cd $S; ls $S", "cd /x && S=/a && cd /a; ls $S"},
+		{"set -euo pipefail\nS=/a\ncd $S", "set -euo pipefail\nS=/a\ncd /a"},
+		{"S=fly; $S deploy", "S=fly; fly deploy"},
+		same("S=$(cat x); cd $S"),
+		same("S=/a cmd; cd $S"),
+		same("false || S=/a; cd $S"),
+		same("a && S=/a; cd $S"),
+		same("if x; then S=/a; fi; cd $S"),
+		same("if x\nthen\nS=/a\nfi\ncd $S"),
+		same("S=/a | cat; cd $S"),
+		same("S=/a & cd $S"),
+		same("(S=/a); cd $S"),
+		same("S=/a; read S; cd $S"),
+		same("S=/a; S=$(pwd); cd $S"),
+		same("S='/a b'; cd $S"),
+		same(`S="~/x"; cd $S`),
+		same("S=/a; cd ${S:-/b}"),
+		same("S=/a; cd $S:h"),
+		same("S=/a; cd $S{1,2}"),
+		same("S=/a; cd ~$S"),
+		same("IFS=/; S=/a/b; cd $S"),
+		same("S=/a; eval S=/b; cd $S"),
+		same("S=/a; x=$((S=1)); cd $S"),
+		same("S=/a; for S in /b; do :; done; cd $S"),
+		same("S=/a; export S=/b; cd $S"),
+		same("S=/a; cd `echo $S`"),
+		same("HOME=/tmp/h; cd $HOME"),
+		same("HOME=/tmp/h; S=~/x; cd $S"),
+		same("RAILSE_ROLE=x; echo $RAILSE_ROLE"),
+		same("S=a=b; $S"),
+		same("S=/a; exec {S}>/dev/null; cd $S"),
+	}
+	for _, c := range cases {
+		if got := trackVars(c.in, home); got != c.want {
+			t.Errorf("trackVars(%q)\n  得到 %q\n  想要 %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestTrackedVarsInDecisions(t *testing.T) {
+	// 正向：其实算得清的目录与路径
+	for _, cmd := range []string{
+		"S=/abs/x; cd $S; cat roles.yaml",
+		"P=~/proj/sub; cd \"$P\" && cat roles.yaml",
+		"S=/abs/x; T=$S/y; cd \"${T}\"; ls",
+	} {
+		if d := frictionEval(t, "开发", cmd); d.ControlPlane || d.BeyondRole {
+			t.Errorf("%q 不该触及配置或越界，得到 %+v", cmd, d)
+		}
+	}
+	// 变量拼出的路径参与定级（赋值段本身照旧按 unknown：PATH= 之类会改后面命令的解析）
+	if d := frictionEval(t, "运维", `S=/Users/u/.ssh; cat "$S/id_rsa"`); d.Risk != RiskDestructive {
+		t.Errorf("变量拼出的敏感路径应按 destructive，得到 %+v", d)
+	}
+	a, b := frictionEval(t, "开发", "D=build && rm -rf $D"), frictionEval(t, "开发", "rm -rf build")
+	if a.Risk != b.Risk || a.Action != b.Action {
+		t.Errorf("D=build && rm -rf $D 应与 rm -rf build 同结论：%+v / %+v", a, b)
+	}
+	// 反向：算不清的仍算不清（cwd 丢了，之后的相对路径算触及配置）
+	for _, cmd := range []string{
+		"S=$(cat x); cd $S; cat roles.yaml",
+		"S=/a cmd; cd $S; cat roles.yaml",
+		"false || S=/a; cd $S; cat roles.yaml",
+		"if x; then S=/a; fi; cd $S; cat roles.yaml",
+		"(S=/a); cd $S; cat roles.yaml",
+		"S=/a; read S; cd $S; cat roles.yaml",
+	} {
+		for _, role := range []string{"开发", ""} {
+			if d := frictionEval(t, role, cmd); !d.ControlPlane {
+				t.Errorf("%q（角色 %q）cwd 算不清，应算触及配置，得到 %+v", cmd, role, d)
+			}
+		}
+	}
+	for _, cmd := range []string{"S=~/.railse; cp a $S/roles.yaml", "S=/Users/u/.railse; cat > $S/trusts.json"} {
+		if d := frictionEval(t, "开发", cmd); !d.ControlPlane {
+			t.Errorf("%q 应算触及配置，得到 %+v", cmd, d)
+		}
+	}
+	for _, cmd := range []string{"HOME=/tmp/x claude", "HOME=/tmp/x; claude", "S=HOME; export $S=/tmp/x", "X=1; RAILSE_ROLE=运维; claude"} {
+		if d := frictionEval(t, "开发", cmd); !d.BeyondRole {
+			t.Errorf("%q 改受保护的环境变量，应越界，得到 %+v", cmd, d)
+		}
+	}
+	if d := frictionEval(t, "开发", "S=fly; $S deploy"); !d.Forbidden {
+		t.Errorf("S=fly; $S deploy 应命中禁用，得到 %+v", d)
 	}
 }
