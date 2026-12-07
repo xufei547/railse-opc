@@ -278,7 +278,8 @@ hub 侧：数据目录默认 `$RAILSE_HUB_HOME`，否则 `~/.railse-hub`；Linux
     - 跑 `railse doctor`（当初给过 `--dir`、`--project` 的照样带上；检查 hub 时可带 `--hub-dir <hub 数据目录>`）：核对 `agent.hub`、`hub.reachable` 与 `hooks.claude`、`hooks.codex`、`hooks.gemini`。旧 Claude 匹配器在 `hooks.claude` 报 warn“PreToolUse 的匹配器是旧版（不含 MCP 工具与 WebSearch）：角色的禁用与上限管不到它们”；三家的旧钩子命令没带 socket 时报 warn“钩子命令没带 --socket：改了 HOME 再起的会话会连不上守护进程”，按提示重装。
     - 可选 `railse role init` 写起步模板（已有 `roles.yaml` 不覆盖；非默认守护进程目录带 `--dir`），按需编辑后跑 `railse role check`。`railse role list` 看边界，`railse role which` 看当前目录与 `RAILSE_ROLE` 会绑定哪个角色；`railse doctor` 只在文件存在时增加 `agent.roles` 检查，合法 ok、有误 fail。角色行为与已知限制见 [agent-local-loop.md](agent-local-loop.md#角色03-起)。
     - 这次还收紧了 Railse 配置目录的自动放行与拿不到策略结论时的处理，有没有角色都生效。守护进程启用过却连不上时，用 `railse agent run` 或 `railse setup autostart` 恢复；要彻底停用，按本文“安装”里的“卸载”移除钩子，只停服务不算。完整变化见 [README 的现状与限制](../README.md#现状与限制)。
-11. 从 0.1.0 升级：0.1.0 的 Claude、Gemini 钩子只能用 `--project` 装成项目级。不打算改的什么都不用做。想改成用户级（对所有项目生效）的，跑完 `railse setup hooks`（或 `railse setup`）后，在每个用 `--project` 装过的项目里删掉 `.claude/settings.local.json`、`.gemini/settings.json` 里 Railse 的条目（在项目里跑 `railse doctor` 会逐个指出；在项目目录里跑 `setup hooks` 时它也会在 stderr 提醒）。不删也能用，但 Gemini 的钩子会触发两次，Claude 两处的条目不同（如换过程序路径或 `--dir`）时也会两次。
+11. 从 0.3.0 升级到 0.3.1（有角色时少问人）：重跑安装脚本（第 1 步），重启守护进程（第 2 步）即可。判定都在守护进程里，hub 的库、协议与钩子都没变，hub 不升也能用，钩子不用重装。`roles.yaml` 多了一个可选字段 `temp`（默认开，Claude Code 自己的会话临时目录按项目内；写 `temp: false` 关掉），老文件不用改。变化见 [README 的现状与限制](../README.md#现状与限制)。
+12. 从 0.1.0 升级：0.1.0 的 Claude、Gemini 钩子只能用 `--project` 装成项目级。不打算改的什么都不用做。想改成用户级（对所有项目生效）的，跑完 `railse setup hooks`（或 `railse setup`）后，在每个用 `--project` 装过的项目里删掉 `.claude/settings.local.json`、`.gemini/settings.json` 里 Railse 的条目（在项目里跑 `railse doctor` 会逐个指出；在项目目录里跑 `setup hooks` 时它也会在 stderr 提醒）。不删也能用，但 Gemini 的钩子会触发两次，Claude 两处的条目不同（如换过程序路径或 `--dir`）时也会两次。
 
 ## 发布（维护者）
 

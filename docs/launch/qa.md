@@ -20,7 +20,7 @@
 
 **Too noisy? Can I just let one window run for a while?** Yes, with a time-limited trust. Tick "Trust this for a while" on the phone, run `railse trust 2h` in a project, or start with `RAILSE_TRUST=2h claude`. Inside the scope, undecided calls run without asking, with an audit log. Two things stay gated: calls above the role's ceiling, and anything touching Railse's own config. It expires on its own, 24 hours at most.
 
-**I tried 0.3.0 and it asked about everything.** Fair. 0.3.0 treated heredocs and same-line variables as "can't inspect", so ordinary commands tripped the role boundary. On my own machine that was most of the prompts. 0.3.1 fixes those cases; the numbers before and after are in the release notes. (发帖前按 v0.3.1 的回放数字改写这一条。)
+**I tried 0.3.0 and it asked about everything.** Fair, and it hit me too: I turned it off on my own machine. 0.3.0 treated heredocs and same-line variables as "can't inspect", so ordinary commands tripped the role boundary. 0.3.1 fixes those cases. Replaying two days of my own sessions, prompts that needed a human dropped by about 40%, before a further change for heredocs fed to Python or Node.
 
 **Teams?** Several machines per hub work today, but it's built around one person. Roles are for agents, not for people: there is one human and every agent answers to them.
 

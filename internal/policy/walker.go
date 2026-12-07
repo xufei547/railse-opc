@@ -254,6 +254,24 @@ func feedsData(ls []layer) bool {
 	return true
 }
 
+// feedsScriptInterpreter 报告这一段的 here-string（含改写来的 heredoc）喂给的是非 shell 的脚本解释器（scriptInterpreters：
+// python3、node、perl、ruby、php）。它的正文不是 shell 语法，Railse 本来就看不进去，与 python3 -c "…"、python3 x.py 是同一件事：
+// 那两种写法从 0.3.0 起就只按外层那一行定级（见 docs 的“不防什么”），单把 heredoc 这一种算成看不清，agent 换个写法就绕开，
+// 换来的只是每次都要人点（作者机器的回放里占了剩下打扰的四成）。所以不算不透明。喂给 shell 的仍然算（正文就是命令）；
+// 经 xargs 的、不在表里的命令（psql、未知工具）仍然算；管道喂进来的（curl … | python3）另按 pipedScript 判，不受这里影响。
+func feedsScriptInterpreter(ls []layer) bool {
+	in := innermost(ls)
+	if len(in.argv) == 0 || in.wrapper != "" || !scriptInterpreters[filepath.Base(in.argv[0])] {
+		return false
+	}
+	for _, l := range ls {
+		if l.wrapper == "xargs" {
+			return false
+		}
+	}
+	return true
+}
+
 // shellViews 把整条 shell 命令展开成逐段、逐层的视图：外层（命令替换换成占位词）按段走、跟踪 cd；sh -c 的内联命令与 eval 的参数
 // 按最内层当时的工作目录状态递归；命令替换、进程替换的内部按外层开始时的目录递归，外层改过目录时按算不清处理。
 // texts 是参与禁用匹配的各条命令文本（外层、各层内联与替换的内部）。opaque 报告有解析不了、可能藏着命令的结构：heredoc、
@@ -326,8 +344,9 @@ func shellViews(command, cwd string, ctx Context) (views []view, texts []string,
 					opaque = true
 				}
 			}
-			// 标准输入喂给会执行它的命令（bash <<< '…'、python3 - <<'EOF'、… | sh）：喂进去的代码看不见
-			if v.pipedScript || len(seg.hereStrings) > 0 && !feedsData(ls) {
+			// 标准输入喂给会执行它的命令（bash <<< '…'、psql <<'EOF'、… | sh）：喂进去的代码看不见。喂给 python3、node 这类
+			// 非 shell 的脚本解释器的不算（见 feedsScriptInterpreter）
+			if v.pipedScript || len(seg.hereStrings) > 0 && !feedsData(ls) && !feedsScriptInterpreter(ls) {
 				opaque = true
 			}
 			// 命令名来自展开、通配或命令替换（$X deploy、$(echo fly) deploy）：运行时才知道跑的是什么。开头的 $HOME 照常解析

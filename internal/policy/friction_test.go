@@ -116,9 +116,9 @@ func TestHeredocToInterpreterStillOpaque(t *testing.T) {
 	for _, cmd := range []string{
 		"bash <<'EOF'\nfly deploy\nEOF",
 		"sh -s <<'EOF'\nfly deploy\nEOF",
-		"python3 - <<'EOF'\nimport os; os.system('fly deploy')\nEOF",
-		"node <<'EOF'\nrequire('child_process').execSync('fly deploy')\nEOF",
 		"psql <<'EOF'\n\\! fly deploy\nEOF",
+		"xargs python3 <<'EOF'\nx.py\nEOF",
+		"cat <<'EOF' | python3\nimport os; os.system('fly deploy')\nEOF",
 		"xargs fly <<'EOF'\ndeploy\nEOF",
 		"cat <<'EOF' | bash\nfly deploy\nEOF",
 		"unknowntool run <<'EOF'\nfly deploy\nEOF",
@@ -143,6 +143,22 @@ func TestHeredocToInterpreterStillOpaque(t *testing.T) {
 	d := frictionEval(t, "开发", "cat > notes.md <<EOF\n$(fly deploy)\nEOF")
 	if !d.Forbidden {
 		t.Errorf("不带引号的 heredoc 里的 fly 应当命中禁用，得到 %+v", d)
+	}
+}
+
+// 喂给非 shell 的脚本解释器的 heredoc 不算看不清：与 python3 -c、python3 x.py 同一口径，只按外层那一行定级。
+func TestHeredocToScriptInterpreterNotOpaque(t *testing.T) {
+	for _, cmd := range []string{
+		"python3 - <<'EOF'\nimport os; os.system('fly deploy')\nEOF",
+		"python3 <<'EOF'\nprint(1)\nEOF",
+		"node <<'EOF'\nrequire('child_process').execSync('fly deploy')\nEOF",
+		"ruby <<'EOF'\nputs 1\nEOF",
+		"python3 -I - <<'EOF'\nprint(1)\nEOF",
+	} {
+		d := wantWithinRole(t, "开发", cmd)
+		if d.Action == ActionAllow {
+			t.Errorf("%q 不该被自动放行（只是不算越界），得到 %+v", cmd, d)
+		}
 	}
 }
 
