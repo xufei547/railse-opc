@@ -213,7 +213,8 @@ type view struct {
 
 // dataConsumers 是只把标准输入当数据读、不当代码执行的命令（按 basename）：here-string（含改写来的 heredoc）喂给它们时，
 // 内容是数据，不必看清。不在表里的一律按会执行处理（解释器、shell、psql、未知命令都是），拿不准就当会执行。
-// git、gh 读标准输入只当提交说明、补丁、请求体；read、mapfile 只是赋值（之后拿变量当命令名另有不透明规则，见 shellViews）。
+// gh 读标准输入只当正文、请求体；git 只认读标准输入当文本的几个子命令（gitDataSubcommands）：git apply、git am 读的是补丁，
+// 补丁里写哪个文件 Railse 看不见，不能当数据。read、mapfile 只是赋值（之后拿变量当命令名另有不透明规则，见 shellViews）。
 var dataConsumers = map[string]bool{
 	"cat": true, "tee": true, "head": true, "tail": true, "wc": true, "sort": true, "uniq": true, "tr": true, "cut": true,
 	"paste": true, "fold": true, "fmt": true, "nl": true, "column": true, "rev": true, "grep": true, "egrep": true, "fgrep": true,
@@ -240,10 +241,20 @@ func feedsShell(ls []layer) bool {
 	return len(in.argv) > 0 && in.wrapper == "" && isShell(filepath.Base(in.argv[0]))
 }
 
+// gitDataSubcommands 是把标准输入只当文本读的 git 子命令（提交说明、标签说明、备注、待规整的文本、待查的路径）。
+var gitDataSubcommands = map[string]bool{
+	"commit": true, "tag": true, "notes": true, "stripspace": true, "patch-id": true, "interpret-trailers": true,
+	"check-ignore": true, "check-attr": true, "hash-object": true,
+}
+
 // feedsData 报告这一段的标准输入只被当作数据：最内层命令在 dataConsumers 里，且没有哪一层是 xargs（它把标准输入当参数拼命令）。
+// git 还要看子命令：紧跟在 git 后面的那个词在 gitDataSubcommands 里才算（前面带 -C 之类全局选项的认不出子命令，按不是数据）。
 func feedsData(ls []layer) bool {
 	in := innermost(ls)
 	if len(in.argv) == 0 || in.wrapper != "" || !dataConsumers[filepath.Base(in.argv[0])] {
+		return false
+	}
+	if filepath.Base(in.argv[0]) == "git" && (len(in.argv) < 2 || !gitDataSubcommands[in.argv[1]]) {
 		return false
 	}
 	for _, l := range ls {

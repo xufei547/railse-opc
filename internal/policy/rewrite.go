@@ -192,7 +192,13 @@ func rewriteHeredocs(cmd string) (string, bool) {
 					if k < 0 {
 						return fail()
 					}
-					d.WriteString(string(r[j+1 : k]))
+					inner := string(r[j+1 : k])
+					// 双引号里 shell 还会处理 \\、\"、\$、\`：定界符 "E\\OF" 实际是 E\OF。这里不做这层去转义，
+					// 含反斜杠、$、反引号的一律不改写（按 v0.3.0 整条看不清），免得认错定界符、把真正执行的命令吞进“正文”
+					if r[j] == '"' && strings.ContainsAny(inner, "\\$`") {
+						return fail()
+					}
+					d.WriteString(inner)
 					op.quoted = true
 					j = k + 1
 				case '\\':
@@ -208,7 +214,7 @@ func rewriteHeredocs(cmd string) (string, bool) {
 				}
 			}
 			op.delim = d.String()
-			if op.delim == "" {
+			if op.delim == "" || strings.ContainsAny(op.delim, "\n\r") {
 				return fail()
 			}
 			parts = append(parts, b.String())
@@ -452,9 +458,46 @@ func trackVars(cmd, home string) string {
 			}
 		}
 		if !grew { // 名字有限，每轮至少多一个，必然停下
-			return substituteVars(r, segs, snaps, cmd)
+			out := substituteVars(r, segs, snaps, cmd)
+			// 替换之后才露出来的赋值命令（C=read; $C S <<< …）：上面按词查时它还是 $C，漏了，而它会把后面要换的变量改掉。
+			// 换完再查一遍，查到就整条不换（命令名仍是 $C，按运行时才知道处理）
+			if out != cmd && varsDisabledAfter(out) {
+				return cmd
+			}
+			return out
 		}
 	}
+}
+
+// varsDisabledAfter 对替换后的命令重查一遍“能赋值或改语义的命令”（同 trackVars 开头那一轮：varDisableWords、带 -v 的 printf、
+// 作为命令的 .），拆不清的也算。
+func varsDisabledAfter(out string) bool {
+	segs, _, heredoc := scanShell([]rune(out))
+	if heredoc {
+		return true
+	}
+	for _, sc := range segs {
+		argv := sc.seg.argv
+		printf, dashV := false, false
+		for i, w := range argv {
+			if varDisableWords[w] {
+				return true
+			}
+			if w == "printf" {
+				printf = true
+			}
+			if strings.HasPrefix(w, "-v") {
+				dashV = true
+			}
+			if w == "." && (i == 0 || shellKeywords[argv[i-1]] || compoundOpen[argv[i-1]]) {
+				return true
+			}
+		}
+		if printf && dashV {
+			return true
+		}
+	}
+	return false
 }
 
 // varSnapshots 按段走一遍，返回每一段开始时可替换的变量（名字到值）；failed 是本该跟踪、但值或位置不合格的名字。

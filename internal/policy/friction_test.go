@@ -118,6 +118,15 @@ func TestHeredocToInterpreterStillOpaque(t *testing.T) {
 		"sh -s <<'EOF'\nfly deploy\nEOF",
 		"psql <<'EOF'\n\\! fly deploy\nEOF",
 		"xargs python3 <<'EOF'\nx.py\nEOF",
+		// 双引号定界符里带反斜杠：shell 认的定界符是 E\OF，第二行就结束了，fly deploy 是真命令
+		"cat <<\"E\\\\OF\"\nE\\OF\nfly deploy\nE\\\\OF",
+		"cat <<\"$X\"\nx\n$X",
+		// git apply、git am 读的是补丁：写哪个文件看不见，不算数据
+		"git apply <<'EOF'\ndiff --git a/x b/x\nEOF",
+		"git am <<'EOF'\nFrom: a\nEOF",
+		"git -C . commit -F - <<'EOF'\nmsg\nEOF",
+		// 命令名来自变量：替换后才看得出是 read，变量跟踪整条不换，命令名仍算运行时才知道
+		"C=read; S=.; $C S <<< \"$HOME/.railse\"; cp x \"$S/roles.yaml\"",
 		"cat <<'EOF' | python3\nimport os; os.system('fly deploy')\nEOF",
 		"xargs fly <<'EOF'\ndeploy\nEOF",
 		"cat <<'EOF' | bash\nfly deploy\nEOF",
