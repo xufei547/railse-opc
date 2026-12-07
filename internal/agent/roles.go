@@ -275,6 +275,7 @@ const roleTemplateZH = `# Railse OPC 角色文件（0.3 起）。一个角色是
 #   ceiling    风险上限：read、write_in_project、unknown、write_outside、network、outward、destructive；超过的一律问人
 #   forbid     禁用清单，写法同规则的 match；命中直接拒，不进手机
 #   trust_max  限时放行最长多久（5m～24h），none 表示这个角色从不走限时放行
+#   temp       Claude Code 自己的会话临时目录（scratchpad 等）是否算项目内，默认 true；写 false 则在那里读写也按项目外（0.3.1 起）
 version: 1
 roles:
   - name: 开发
@@ -309,6 +310,8 @@ const roleTemplateEN = `# Railse OPC roles file (0.3+). A role is a permission b
 #   ceiling    risk ceiling: read, write_in_project, unknown, write_outside, network, outward, destructive; anything above asks you
 #   forbid     forbidden list, written like a rule's match; a hit is denied outright and never reaches the phone
 #   trust_max  longest a timed trust may apply (5m-24h); none means this role never uses timed trust
+#   temp       whether Claude Code's own per-session temp dir (scratchpad etc.) counts as inside the project; default
+#              true, write false to treat it as outside (0.3.1+)
 version: 1
 roles:
   - name: dev

@@ -95,15 +95,25 @@ func (e *Engine) Evaluate(p Payload, ctx Context) Decision {
 
 func (e *Engine) evaluate(p Payload, ctx Context) Decision {
 	ctx = ctx.normalized()
-	risk, trig := ClassifyTrace(p, ctx)
-	huge := tooLongToAnalyze(p) // 超过分析上限：不做完整的规则匹配（要解析命令），也不看禁用清单，见下
-	if huge {
+	if tooLongToAnalyze(p) { // 超过分析上限：不改写、不做完整的规则匹配（要解析命令），也不看禁用清单，见 evaluateHuge
+		risk, trig := ClassifyTrace(p, ctx)
 		return e.evaluateHuge(p, ctx, risk, trig)
 	}
+	// 改写后的等价文本（见 prepareShell）：有角色时全部判定用它；没有角色时定级与规则匹配仍用原文（0.3.0 的语义不动），
+	// 只有“触及 Railse 配置”看它——那一项是 0.3 新加的收紧，改写只把其实算得清的算清
+	prepared := p
+	if p.Type == PayloadShell {
+		prepared.Command = prepareShell(p.Command, ctx.HomeDir)
+	}
+	an := p
+	if ctx.Role != nil {
+		an = prepared
+	}
+	risk, trig := ClassifyTrace(an, ctx)
 	var best *compiledRule
 	for i := range e.rules {
 		r := &e.rules[i]
-		if !r.IsEnabled() || !scopeMatches(r.Scope, ctx) || !matchRequest(r, p, risk, ctx) {
+		if !r.IsEnabled() || !scopeMatches(r.Scope, ctx) || !matchRequest(r, an, risk, ctx) {
 			continue
 		}
 		if r.Action == ActionAllow && !mayAllow(r, risk) {
@@ -114,7 +124,7 @@ func (e *Engine) evaluate(p Payload, ctx Context) Decision {
 		}
 	}
 	role := ctx.Role
-	base := Decision{Risk: risk, Trigger: trig, ControlPlane: touchesControlPlane(p, ctx)}
+	base := Decision{Risk: risk, Trigger: trig, ControlPlane: touchesControlPlane(prepared, ctx)}
 	if role != nil {
 		base.Role = role.Name
 	}
@@ -123,7 +133,7 @@ func (e *Engine) evaluate(p Payload, ctx Context) Decision {
 		return withRule(base, best)
 	}
 	if role != nil {
-		f, opaque := role.forbidHit(p, risk, ctx)
+		f, opaque := role.forbidHit(an, risk, ctx)
 		if f != nil {
 			base.Action, base.Forbidden = ActionDeny, true
 			base.Reason = "角色「" + role.Name + "」禁用：" + f.Match.Brief()
@@ -133,7 +143,8 @@ func (e *Engine) evaluate(p Payload, ctx Context) Decision {
 			return withRule(base, best)
 		}
 		// 改 Railse 的角色或放行设置（嵌套起一个换了 RAILSE_ROLE 的 CLI 等）：任何角色都必须人来定
-		if p.Type == PayloadShell && changesRailseEnv(p.Command) {
+		// 原文与改写后的都看：改写只换变量的使用处、不删赋值，两边都看是多一道保险
+		if p.Type == PayloadShell && (changesRailseEnv(p.Command) || changesRailseEnv(an.Command)) {
 			base.Action, base.BeyondRole = ActionAsk, true
 			if msg := role.Broken(); msg != "" {
 				base.Reason = "roles.yaml 有误：" + msg + "；且试图更改 Railse 的角色或放行设置"

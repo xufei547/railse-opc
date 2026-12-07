@@ -193,6 +193,8 @@ func buildCommandTable() []cmdPattern {
 		{name: "dd", risk: RiskDestructive},
 		{name: "shred", risk: RiskDestructive},
 		{name: "mkfs", risk: RiskDestructive},
+		// diskutil 的只读查询（列盘、看信息、看活动、列 APFS 容器与快照）按 read；其余子命令一律 destructive（0.3.1 起）
+		{name: "diskutil", when: diskutilReadOnly, risk: RiskRead},
 		{name: "diskutil", risk: RiskDestructive},
 		{name: "chmod", flagChars: "R", any: []string{"--recursive"}, risk: RiskDestructive},
 		{name: "chown", risk: RiskDestructive},
@@ -473,4 +475,20 @@ func buildCommandTable() []cmdPattern {
 		t = append(t, cmdPattern{name: name, risk: RiskRead})
 	}
 	return t
+}
+
+// diskutilReadOnly 判断 diskutil 的参数（argv[1:]）是只读查询：list、info、activity，或 apfs 的 list 类子命令。
+func diskutilReadOnly(args []string) bool {
+	switch {
+	case len(args) == 0:
+		return false
+	case args[0] == "list" || args[0] == "info" || args[0] == "information" || args[0] == "activity":
+		return true
+	case args[0] == "apfs" && len(args) > 1:
+		switch args[1] {
+		case "list", "listSnapshots", "listVolumeGroups", "listCryptoUsers", "listUsers":
+			return true
+		}
+	}
+	return false
 }

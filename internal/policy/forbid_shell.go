@@ -21,7 +21,9 @@ const (
 )
 
 // subPlaceholder 是把命令替换挖掉之后填回外层的占位词：外层仍是能扫描的普通命令，挖出的命令单独匹配。
-const subPlaceholder = "RAILSE_SUBST"
+// 占位词本身是一个变量展开（v0.3.1 起；原先是不带 $ 的字面词）：替换的结果运行时才知道，cd "$(…)" 之后的目录、
+// cp x "$(…)/y" 的路径都得按算不清处理，不能当成名叫 RAILSE_SUBST 的相对路径。
+const subPlaceholder = "$RAILSE_SUBST"
 
 // forbidCommands 返回 shell 命令里要逐条参与禁用匹配的命令文本（外层、sh -c 的内联、eval 的参数、命令替换的内部，见 shellViews），
 // 以及有没有解析不了、可能藏着命令的结构。工作目录与禁用无关，按空算。
@@ -30,16 +32,35 @@ func forbidCommands(cmd string) (cmds []string, opaque bool) {
 	return texts, op
 }
 
+// groupPlaceholder 是把子 shell 分组 ( … ) 挖掉之后填回外层的命令词（0.3.1 起）：分组里的 cd、赋值不影响外层，外层照常跟踪目录；
+// 分组的内部按它所在那一段开始时的目录单独走（见 shellViews）。
+const groupPlaceholder = "RAILSE_GROUP"
+
 // extractSubstitutions 挖出引号外与双引号里的 $(…)、反引号，以及引号外的 <(…)、>(…)，返回换成占位词的外层与各段内部原文。
+// 引号外、在命令开头的子 shell 分组 ( … ) 也挖出来，外层换成 groupPlaceholder（((…)) 算术、a=(…) 数组、f() 函数定义不算，
+// 仍是裸括号、按解析不了处理）。
 // 单引号里的不算（那是字面量）。括号按层数配对，内部的引号照样跳过。没闭合时 ok 为假。$(( 算术展开也按 $( 处理：
 // 内部的 ( … ) 是裸括号，扫描时按解析不了处理，偏严。
 func extractSubstitutions(cmd string) (outer string, bodies []string, ok bool) {
 	r := []rune(cmd)
 	var b strings.Builder
 	inDouble := false
+	// cmdStart 报告外层到目前为止最后一个非空白字符是分隔符（或还没有）：此处的 ( 是子 shell 分组
+	cmdStart := func() bool {
+		out := strings.TrimRight(b.String(), " \t")
+		return out == "" || strings.ContainsRune(";\n&|", rune(out[len(out)-1]))
+	}
 	for i := 0; i < len(r); i++ {
 		c := r[i]
 		switch {
+		case c == '(' && !inDouble && (i+1 >= len(r) || r[i+1] != '(') && cmdStart():
+			end := matchParen(r, i)
+			if end < 0 {
+				return cmd, bodies, false
+			}
+			bodies = append(bodies, string(r[i+1:end]))
+			b.WriteString(groupPlaceholder)
+			i = end
 		case c == '\\' && i+1 < len(r):
 			b.WriteRune(c)
 			b.WriteRune(r[i+1])
@@ -218,22 +239,23 @@ func touchesControlPlane(p Payload, ctx Context) bool {
 		return p.Path != "" && (ctx.isControlPath(resolvePath(p.Path, p.Cwd, ctx.HomeDir)) || mentionsRailseDir(p.Path))
 	case PayloadShell:
 		if tooLongToAnalyze(p) {
-			// 不解析，只看字面：提到 .railse 或受保护目录的就算
-			folded := foldPath(p.Command)
-			if strings.Contains(folded, ".railse") {
-				return true
-			}
-			for _, d := range ctx.ProtectedDirs {
-				if d != "" && strings.Contains(folded, foldPath(filepath.Clean(d))) {
-					return true
-				}
-			}
-			return false
+			return literalTouchesControl(p.Command, ctx) // 不解析，只看字面
 		}
 		// 每一段的每一层（见 shellViews、walkLayers）：参数按这一层的工作目录解析（env -C、sudo -D、cd 之后，sh -c 里继承外层的），
 		// 重定向由外层 shell 在这一段开始时的目录做；工作目录算不清之后的相对路径一律算触及
 		views, _, _ := shellViews(p.Command, p.Cwd, ctx)
+		// 喂给 shell 的数据就是 shell 命令（bash <<'EOF'、sh <<< '…'、… | sh）：不展开它，但字面提到配置目录的算。
+		// 喂给 python3、node 等其他解释器的不看字面（与 0.3.0 相同，见 docs/agent-local-loop.md“不防什么”）：在 Railse 自己的
+		// 仓库里改文档的脚本满是 ~/.railse 字样，看字面会把它们全拦下
+		script := slices.ContainsFunc(views, func(v view) bool { return v.pipedScript })
 		for _, v := range views {
+			if len(v.seg.hereStrings) > 0 && (script || feedsShell(v.layers)) {
+				for _, h := range v.seg.hereStrings {
+					if literalTouchesControl(h, ctx) {
+						return true
+					}
+				}
+			}
 			for _, w := range v.seg.argv {
 				if mentionsRailseDir(w) {
 					return true
@@ -247,6 +269,20 @@ func touchesControlPlane(p Payload, ctx Context) bool {
 			if touchesControlWords(append(redirectPaths(v.seg.redirects), v.seg.inputs...), v.cwd, v.lost, ctx) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// literalTouchesControl 只看字面：文本里提到 .railse（不分大小写）或受保护目录的就算。
+func literalTouchesControl(text string, ctx Context) bool {
+	folded := foldPath(text)
+	if strings.Contains(folded, ".railse") {
+		return true
+	}
+	for _, d := range ctx.ProtectedDirs {
+		if d != "" && strings.Contains(folded, foldPath(filepath.Clean(d))) {
+			return true
 		}
 	}
 	return false

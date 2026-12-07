@@ -207,11 +207,57 @@ type view struct {
 	layers []layer
 	cwd    string
 	lost   bool
+	// pipedScript 为真表示这一段接在管道后面、从标准输入读脚本来执行（cat x | sh）：管道前送来的内容就是代码
+	pipedScript bool
+}
+
+// dataConsumers 是只把标准输入当数据读、不当代码执行的命令（按 basename）：here-string（含改写来的 heredoc）喂给它们时，
+// 内容是数据，不必看清。不在表里的一律按会执行处理（解释器、shell、psql、未知命令都是），拿不准就当会执行。
+// git、gh 读标准输入只当提交说明、补丁、请求体；read、mapfile 只是赋值（之后拿变量当命令名另有不透明规则，见 shellViews）。
+var dataConsumers = map[string]bool{
+	"cat": true, "tee": true, "head": true, "tail": true, "wc": true, "sort": true, "uniq": true, "tr": true, "cut": true,
+	"paste": true, "fold": true, "fmt": true, "nl": true, "column": true, "rev": true, "grep": true, "egrep": true, "fgrep": true,
+	"jq": true, "base64": true, "xxd": true, "od": true, "hexdump": true, "md5": true, "md5sum": true, "shasum": true,
+	"sha1sum": true, "sha256sum": true, "sha512sum": true, "iconv": true, "pbcopy": true, "diff": true, "cmp": true, "comm": true,
+	"git": true, "gh": true, "read": true, "mapfile": true, "readarray": true, "true": true, ":": true,
+}
+
+// dynamicCommandName 报告命令名要到运行时才知道：含引号外的通配、命令替换的占位词，或去掉开头的 $HOME、${HOME} 之后还有展开。
+func dynamicCommandName(w string, f wordFlags) bool {
+	if f.glob || strings.Contains(w, subPlaceholder) {
+		return true
+	}
+	rest, home := splitHome(w)
+	if !home || strings.HasPrefix(w, "~") {
+		rest = w
+	}
+	return f.expand && strings.Contains(rest, "$")
+}
+
+// feedsShell 报告这一段的最内层命令是 shell（标准输入就是 shell 命令）。
+func feedsShell(ls []layer) bool {
+	in := innermost(ls)
+	return len(in.argv) > 0 && in.wrapper == "" && isShell(filepath.Base(in.argv[0]))
+}
+
+// feedsData 报告这一段的标准输入只被当作数据：最内层命令在 dataConsumers 里，且没有哪一层是 xargs（它把标准输入当参数拼命令）。
+func feedsData(ls []layer) bool {
+	in := innermost(ls)
+	if len(in.argv) == 0 || in.wrapper != "" || !dataConsumers[filepath.Base(in.argv[0])] {
+		return false
+	}
+	for _, l := range ls {
+		if l.wrapper == "xargs" {
+			return false
+		}
+	}
+	return true
 }
 
 // shellViews 把整条 shell 命令展开成逐段、逐层的视图：外层（命令替换换成占位词）按段走、跟踪 cd；sh -c 的内联命令与 eval 的参数
 // 按最内层当时的工作目录状态递归；命令替换、进程替换的内部按外层开始时的目录递归，外层改过目录时按算不清处理。
 // texts 是参与禁用匹配的各条命令文本（外层、各层内联与替换的内部）。opaque 报告有解析不了、可能藏着命令的结构：heredoc、
+// 喂给解释器的标准输入（here-string、管道进 sh）、
 // 没闭合的引号或括号、裸括号、带转义的 $'…'、eval 与 sh -c 的参数含变量或通配、env -S 拆串、包装带了算不清的选项、
 // 层数或工作量超限。
 func shellViews(command, cwd string, ctx Context) (views []view, texts []string, opaque bool) {
@@ -232,12 +278,61 @@ func shellViews(command, cwd string, ctx Context) (views []view, texts []string,
 			opaque = true
 		}
 		cur, curLost, changed := cwd, lost, false
-		for _, text := range splitSegments(outer) {
+		piped := pipedSegments(outer)
+		segTexts := splitSegments(outer)
+		// 每段之后的分隔：管道里的段与放后台的链在子 shell 里跑，里面的 cd 不改后面的目录。对不上（整条看不清时
+		// splitSegments 会多给一条整句）就退回旧口径：cd 照样跟过去
+		subshellCd := make([]bool, len(segTexts))
+		ro := []rune(outer)
+		{
+			if ss, op, hd := scanShell(ro); !op && !hd && len(ss) == len(segTexts) {
+				kinds := make([]string, len(ss))
+				for i := range ss {
+					kinds[i] = "end"
+					if i+1 < len(ss) {
+						kinds[i] = sepKind(ro, ss[i].end, ss[i+1].start)
+					}
+				}
+				for i := range ss {
+					j := i
+					for j < len(ss)-1 && kinds[j] != "end" && kinds[j] != "bg" {
+						j++
+					}
+					subshellCd[i] = kinds[i] == "pipe" || i > 0 && kinds[i-1] == "pipe" || kinds[j] == "bg"
+				}
+			}
+		}
+		// 命令替换按它所在那一段开始时的目录走：按占位词在各段里出现的次数对齐，对不上退回旧口径（外层改过目录就算不清）
+		var bodyAt []view
+		placeholders := 0
+		for _, text := range segTexts {
+			placeholders += strings.Count(text, subPlaceholder) + strings.Count(text, groupPlaceholder)
+		}
+		if placeholders == len(bodies) {
+			bodyAt = make([]view, 0, len(bodies))
+		}
+		for si, text := range segTexts {
+			if bodyAt != nil {
+				for range strings.Count(text, subPlaceholder) + strings.Count(text, groupPlaceholder) {
+					bodyAt = append(bodyAt, view{cwd: cur, lost: curLost})
+				}
+			}
 			seg := parseSegment(text)
 			ls := walkLayers(seg.argv, seg.argvFlags, cur, curLost, ctx)
-			views = append(views, view{seg: seg, layers: ls, cwd: cur, lost: curLost})
+			v := view{seg: seg, layers: ls, cwd: cur, lost: curLost, pipedScript: piped[text] && readsScriptFromStdin(seg)}
+			views = append(views, v)
 			for _, l := range ls {
 				if l.opaque || l.split {
+					opaque = true
+				}
+			}
+			// 标准输入喂给会执行它的命令（bash <<< '…'、python3 - <<'EOF'、… | sh）：喂进去的代码看不见
+			if v.pipedScript || len(seg.hereStrings) > 0 && !feedsData(ls) {
+				opaque = true
+			}
+			// 命令名来自展开、通配或命令替换（$X deploy、$(echo fly) deploy）：运行时才知道跑的是什么。开头的 $HOME 照常解析
+			for _, l := range ls {
+				if len(l.argv) > 0 && dynamicCommandName(l.argv[0], flagAt(l.flags, 0)) {
 					opaque = true
 				}
 			}
@@ -271,7 +366,7 @@ func shellViews(command, cwd string, ctx Context) (views []view, texts []string,
 				}
 			}
 			next, ok := nextCwd(seg, cur, ctx)
-			if !ok {
+			if !ok || next != cur && subshellCd[si] {
 				curLost = true
 			}
 			if next != cur || !ok {
@@ -279,7 +374,11 @@ func shellViews(command, cwd string, ctx Context) (views []view, texts []string,
 			}
 			cur = next
 		}
-		for _, b := range bodies {
+		for i, b := range bodies {
+			if bodyAt != nil {
+				walk(b, bodyAt[i].cwd, bodyAt[i].lost, depth+1)
+				continue
+			}
 			walk(b, cwd, lost || changed, depth+1)
 		}
 	}
