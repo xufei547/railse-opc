@@ -363,7 +363,13 @@ export function actorLabel(actor: string): string {
   return actors()[actor] ?? actor
 }
 
-/** 审计 detail（JSON 对象）展开成“k=v k=v”；去掉空串、null 与 false（ok=false 是回调失败，保留）。不是 JSON 时原样。 */
+const cjkText = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/
+
+/**
+ * 审计 detail（JSON 对象）展开成“k=v k=v”；去掉空串、null 与 false（ok=false 是回调失败，保留）。不是 JSON 时原样。
+ * 英文界面下去掉值里带中文的项：守护进程补报的终态带着它自己语言的理由与触发点（reason、trigger.why），原样摆出来就是
+ * 英文页面上的一段中文；这些内容页面别处已有本地化的说法（状态行、“为什么问你”）。
+ */
 export function auditDetail(detail: string): string {
   let d: unknown
   try {
@@ -375,6 +381,7 @@ export function auditDetail(detail: string): string {
   return Object.entries(d as Record<string, unknown>)
     .filter(([k, v]) => v !== '' && v !== null && v !== undefined && (v !== false || k === 'ok'))
     .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+    .filter((kv) => lang() !== 'en' || !cjkText.test(kv))
     .join(' ')
 }
 
